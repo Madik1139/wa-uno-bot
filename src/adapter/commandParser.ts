@@ -34,6 +34,7 @@ export type ParsedCommand =
   | { type: 'ai_empty' }
   | { type: 'play'; args: PlayCommandArgs }
   | { type: 'play_index'; index: number; chosenColor?: ActiveColor }
+  | { type: 'play_combo'; indices: number[]; chosenColor?: ActiveColor }
   | { type: 'play_invalid' };
 
 const COLOR_ALIASES: Record<string, ActiveColor> = {
@@ -237,6 +238,29 @@ export function parseCommand(
           type: 'play',
           args: { isWild: false, color: directColor, value },
         };
+      }
+
+      const comboTokens = body
+        .toLowerCase()
+        .replace(/,/g, ' ')
+        .trim()
+        .split(/\s+/)
+        .map((t, i) => (i > 0 && t.startsWith(prefix) ? t.slice(prefix.length) : t));
+
+      if (comboTokens.length >= 2 && /^\d+$/.test(comboTokens[0])) {
+        const lastToken = comboTokens[comboTokens.length - 1];
+        const maybeColor = COLOR_ALIASES[lastToken];
+        const indexTokens = maybeColor ? comboTokens.slice(0, -1) : comboTokens;
+
+        if (indexTokens.length >= 2 && indexTokens.every((t) => /^\d+$/.test(t))) {
+          const indices = indexTokens.map(Number);
+          if (indices.some((n) => n < 1 || n > 108)) {
+            return { type: 'play_invalid' };
+          }
+          return maybeColor
+            ? { type: 'play_combo', indices, chosenColor: maybeColor }
+            : { type: 'play_combo', indices };
+        }
       }
 
       if (/^\d+$/.test(cmd)) {

@@ -128,6 +128,8 @@ export function formatErrorMessage(code: string): string {
   switch (code) {
     case 'INVALID_CARD_MATCH':
       return '❌ Kartu tidak cocok dengan warna atau nilai kartu aktif!';
+    case 'INVALID_COMBO_VALUES':
+      return '❌ Combo ditolak! Semua kartu yang dibuang bersamaan harus memiliki *angka/simbol yang sama*.';
     case 'MUST_STACK_OR_DRAW':
       return '⚡ Ada tumpukan hukuman aktif! Balas dengan kartu `+2` / `+4` yang sah atau ketik `.draw` untuk mengambil kartu.';
     case 'NOT_YOUR_TURN':
@@ -202,6 +204,7 @@ export function formatHelpMessage(prefix = process.env.BOT_PREFIX || '.'): strin
     '',
     '🃏 *Bermain Cepat Saat Giliran (Di Grup):*',
     `• \`${prefix}1\`, \`${prefix}2\`, dst. — Mainkan kartu sesuai nomor urut di DM`,
+    `• \`${prefix}2 4\` — Combo! Buang 2+ kartu bernilai sama sekaligus`,
     `• \`${prefix}kuning 8\` / \`${prefix}8 kuning\` — Mainkan langsung berdasarkan warna & nilai`,
     `• \`${prefix}wild biru\` / \`${prefix}+4 merah\` — Mainkan Wild / Wild +4 & pilih warna`,
     `• \`${prefix}draw\` (\`${prefix}d\`) — Tarik kartu dari dek`,

@@ -4,6 +4,8 @@ import makeWASocket, {
   fetchLatestBaileysVersion,
   makeCacheableSignalKeyStore,
   useMultiFileAuthState,
+  type CacheStore,
+  type GroupMetadata,
   type WAMessage,
   type WAMessageContent,
 } from '@whiskeysockets/baileys';
@@ -18,11 +20,14 @@ import {
   forfeitPlayer,
   joinRoom,
   leaveRoom,
+  pickAutoPlayCard,
   playCard,
+  playComboCards,
   startGame,
   UnoEngineError,
 } from '../engine/unoEngine.js';
 import {
+  formatCardLabel,
   formatDmGreetingMessage,
   formatErrorMessage,
   formatGroupMentionMessage,
@@ -76,6 +81,7 @@ export interface UnoBotControllerOptions {
   aiRateLimiter?: IncomingRateLimiter;
   aiClient?: AiResponder;
   allowStacking?: boolean;
+  afkMode?: 'auto_play' | 'auto_draw';
   stats?: StatsRepository;
 }
 
@@ -92,6 +98,7 @@ export class UnoBotController {
   private readonly aiRateLimiter: IncomingRateLimiter;
   private readonly aiClient?: AiResponder;
   private readonly allowStacking: boolean;
+  private readonly afkMode: 'auto_play' | 'auto_draw';
   private readonly stats?: StatsRepository;
 
   constructor(options: UnoBotControllerOptions) {
@@ -106,6 +113,9 @@ export class UnoBotController {
       );
     this.aiClient = options.aiClient;
     this.allowStacking = options.allowStacking ?? process.env.ALLOW_STACKING === 'true';
+    this.afkMode =
+      options.afkMode ??
+      (process.env.AFK_MODE === 'auto_draw' ? 'auto_draw' : 'auto_play');
     this.stats = options.stats;
   }
 
@@ -408,6 +418,136 @@ export class UnoBotController {
             groupJid,
             '❓ Format salah. Cukup ketik nomor kartu (misal `.1` atau `.3 biru`) atau `.play merah 7`.',
           );
+          return;
+        }
+
+        case 'play_combo': {
+          const uniqueIndices = Array.from(new Set(cmd.indices));
+          if (uniqueIndices.length !== cmd.indices.length) {
+            await this.enqueueText(
+              groupJid,
+              '❌ Nomor urut kartu pada combo tidak boleh kembar.',
+            );
+            return;
+          }
+
+          const outcome = await this.store.withRoomLock(groupJid, (room) => {
+            const player = room.players[room.turnIndex];
+            if (!player || player.jid !== ctx.senderJid) {
+              throw new UnoEngineError('NOT_YOUR_TURN');
+            }
+            const badIndex = uniqueIndices.find((idx) => idx < 1 || idx > player.hand.length);
+            if (badIndex !== undefined) {
+              return {
+                kind: 'index_out_of_range' as const,
+                requestedIndex: badIndex,
+                handLength: player.hand.length,
+              };
+            }
+            const cardIds = uniqueIndices.map((idx) => player.hand[idx - 1].id);
+            const comboRes = playComboCards(
+              room,
+              ctx.senderJid,
+              cardIds,
+              cmd.chosenColor,
+            );
+            this.store.clearTurnTimer(groupJid);
+
+            let autoStackDraw: ReturnType<typeof drawCard> | undefined;
+            if (comboRes.room.status === 'PLAYING' && comboRes.room.pendingDrawStack > 0) {
+              const victim = comboRes.room.players[comboRes.room.turnIndex];
+              const topAfterPlay =
+                comboRes.room.discardPile[comboRes.room.discardPile.length - 1];
+              const canVictimStack = victim.hand.some(
+                (c) =>
+                  c.value === 'wild_draw4' ||
+                  (c.value === 'draw2' && topAfterPlay?.value === 'draw2'),
+              );
+              if (!canVictimStack) {
+                autoStackDraw = drawCard(comboRes.room, victim.jid);
+                this.store.setRoom(autoStackDraw.room);
+                return { kind: 'played' as const, comboRes, autoStackDraw };
+              }
+            }
+
+            this.store.setRoom(comboRes.room);
+            return { kind: 'played' as const, comboRes, autoStackDraw };
+          });
+
+          if (outcome.kind === 'index_out_of_range') {
+            await this.enqueueText(
+              groupJid,
+              `❌ Nomor urut *.${outcome.requestedIndex}* tidak ada! Kamu punya *${outcome.handLength} kartu* — ketik nomor urut di depan kartu pada DM (*.1* s/d *.${outcome.handLength}*).`,
+            );
+            return;
+          }
+
+          const { comboRes: result, autoStackDraw } = outcome;
+          const lastPlayed = result.playedCards[result.playedCards.length - 1];
+          await this.enqueueSticker(groupJid, getCardStickerBuffer(lastPlayed));
+
+          if (result.winner) {
+            this.stats?.recordMatch({
+              groupJid,
+              winner: result.winner,
+              players: result.room.players,
+            });
+            await this.enqueueText(
+              groupJid,
+              `🔥 *COMBO ${result.playedCards.length} KARTU!*\n\n${formatWinnerMessage(result.room, result.winner)}`,
+              [result.winner.jid],
+            );
+            this.store.deleteRoom(groupJid);
+            return;
+          }
+
+          const finalRoom = autoStackDraw ? autoStackDraw.room : result.room;
+          const actor = finalRoom.players.find((p) => p.jid === ctx.senderJid);
+          if (actor) {
+            await this.safeEnqueueDm(
+              actor.jid,
+              actor.name,
+              formatHandDmMessage(groupLabel, actor.hand),
+              groupJid,
+            );
+            if (actor.hand.length === 1) {
+              await this.enqueueText(groupJid, formatOneCardWarning(actor), [actor.jid]);
+            }
+          }
+
+          if (result.penalizedPlayer) {
+            await this.safeEnqueueDm(
+              result.penalizedPlayer.jid,
+              result.penalizedPlayer.name,
+              formatHandDmMessage(groupLabel, result.penalizedPlayer.hand),
+              groupJid,
+            );
+          }
+
+          if (autoStackDraw) {
+            await this.safeEnqueueDm(
+              autoStackDraw.player.jid,
+              autoStackDraw.player.name,
+              formatHandDmMessage(groupLabel, autoStackDraw.player.hand),
+              groupJid,
+            );
+            const topCard = finalRoom.discardPile[finalRoom.discardPile.length - 1];
+            await this.enqueueText(
+              groupJid,
+              `🔥 *@${ctx.senderName}* combo *${result.playedCards.length} kartu*!\n💥 *@${autoStackDraw.player.name}* tidak memiliki kartu penumpuk dan otomatis menarik *+${autoStackDraw.drawnCards.length} kartu*!\n\n${formatTurnMessage(finalRoom, topCard)}`,
+              [autoStackDraw.player.jid, finalRoom.players[finalRoom.turnIndex].jid],
+            );
+            this.scheduleTurnWatchdog(groupJid, groupLabel);
+            return;
+          }
+
+          const topCard = finalRoom.discardPile[finalRoom.discardPile.length - 1];
+          await this.enqueueText(
+            groupJid,
+            `🔥 *@${ctx.senderName}* combo *${result.playedCards.length} kartu*!\n\n${formatTurnMessage(finalRoom, topCard)}`,
+            [ctx.senderJid, finalRoom.players[finalRoom.turnIndex].jid],
+          );
+          this.scheduleTurnWatchdog(groupJid, groupLabel);
           return;
         }
 
@@ -723,7 +863,7 @@ export class UnoBotController {
     groupLabel = groupJid,
   ): Promise<void> {
     try {
-      const result = await this.store.withRoomLock(groupJid, (room: GameRoom) => {
+      const outcome = await this.store.withRoomLock(groupJid, (room: GameRoom) => {
         if (room.status !== 'PLAYING') {
           return null;
         }
@@ -731,26 +871,137 @@ export class UnoBotController {
         if (!current || current.jid !== timedOutPlayerJid) {
           return null;
         }
+
+        if (this.afkMode === 'auto_play') {
+          const picked = pickAutoPlayCard(room, current);
+          if (picked) {
+            const playRes = playCard(
+              room,
+              timedOutPlayerJid,
+              picked.card.id,
+              picked.chosenColor,
+            );
+            let autoStackDraw: ReturnType<typeof drawCard> | undefined;
+            if (playRes.room.status === 'PLAYING' && playRes.room.pendingDrawStack > 0) {
+              const victim = playRes.room.players[playRes.room.turnIndex];
+              const topAfterPlay =
+                playRes.room.discardPile[playRes.room.discardPile.length - 1];
+              const canVictimStack = victim.hand.some(
+                (c) =>
+                  c.value === 'wild_draw4' ||
+                  (c.value === 'draw2' && topAfterPlay?.value === 'draw2'),
+              );
+              if (!canVictimStack) {
+                autoStackDraw = drawCard(playRes.room, victim.jid);
+                this.store.setRoom(autoStackDraw.room);
+                return {
+                  mode: 'auto_play' as const,
+                  actorName: current.name,
+                  playRes,
+                  autoStackDraw,
+                };
+              }
+            }
+            this.store.setRoom(playRes.room);
+            return {
+              mode: 'auto_play' as const,
+              actorName: current.name,
+              playRes,
+              autoStackDraw,
+            };
+          }
+        }
+
         const drawRes = drawCard(room, timedOutPlayerJid);
         this.store.setRoom(drawRes.room);
-        return drawRes;
+        return { mode: 'auto_draw' as const, drawRes };
       });
 
-      if (!result) return;
+      if (!outcome) return;
 
-      await this.safeEnqueueDm(
-        result.player.jid,
-        result.player.name,
-        formatHandDmMessage(groupLabel, result.player.hand),
-        groupJid,
-      );
+      if (outcome.mode === 'auto_draw') {
+        const result = outcome.drawRes;
+        await this.safeEnqueueDm(
+          result.player.jid,
+          result.player.name,
+          formatHandDmMessage(groupLabel, result.player.hand),
+          groupJid,
+        );
 
-      const topCard =
-        result.room.discardPile[result.room.discardPile.length - 1];
+        const topCard =
+          result.room.discardPile[result.room.discardPile.length - 1];
+        await this.enqueueText(
+          groupJid,
+          `⏰ Waktu habis! *@${result.player.name}* otomatis menarik ${result.drawnCards.length} kartu.\n\n${formatTurnMessage(result.room, topCard)}`,
+          [result.player.jid, result.room.players[result.room.turnIndex].jid],
+        );
+        this.scheduleTurnWatchdog(groupJid, groupLabel);
+        return;
+      }
+
+      const { playRes, autoStackDraw, actorName } = outcome;
+      await this.enqueueSticker(groupJid, getCardStickerBuffer(playRes.playedCard));
+
+      if (playRes.winner) {
+        this.stats?.recordMatch({
+          groupJid,
+          winner: playRes.winner,
+          players: playRes.room.players,
+        });
+        await this.enqueueText(
+          groupJid,
+          `⏰ Waktu habis! Bot otomatis memainkan *${formatCardLabel(playRes.playedCard)}* untuk *@${actorName}*.\n\n${formatWinnerMessage(playRes.room, playRes.winner)}`,
+          [timedOutPlayerJid, playRes.winner.jid],
+        );
+        this.store.deleteRoom(groupJid);
+        return;
+      }
+
+      const finalRoom = autoStackDraw ? autoStackDraw.room : playRes.room;
+      const actor = finalRoom.players.find((p) => p.jid === timedOutPlayerJid);
+      if (actor) {
+        await this.safeEnqueueDm(
+          actor.jid,
+          actor.name,
+          formatHandDmMessage(groupLabel, actor.hand),
+          groupJid,
+        );
+        if (actor.hand.length === 1) {
+          await this.enqueueText(groupJid, formatOneCardWarning(actor), [actor.jid]);
+        }
+      }
+
+      if (playRes.penalizedPlayer) {
+        await this.safeEnqueueDm(
+          playRes.penalizedPlayer.jid,
+          playRes.penalizedPlayer.name,
+          formatHandDmMessage(groupLabel, playRes.penalizedPlayer.hand),
+          groupJid,
+        );
+      }
+
+      if (autoStackDraw) {
+        await this.safeEnqueueDm(
+          autoStackDraw.player.jid,
+          autoStackDraw.player.name,
+          formatHandDmMessage(groupLabel, autoStackDraw.player.hand),
+          groupJid,
+        );
+        const topCard = finalRoom.discardPile[finalRoom.discardPile.length - 1];
+        await this.enqueueText(
+          groupJid,
+          `⏰ Waktu habis! Bot otomatis memainkan *${formatCardLabel(playRes.playedCard)}* untuk *@${actorName}*.\n💥 *@${autoStackDraw.player.name}* tidak memiliki kartu penumpuk dan otomatis menarik *+${autoStackDraw.drawnCards.length} kartu*!\n\n${formatTurnMessage(finalRoom, topCard)}`,
+          [timedOutPlayerJid, autoStackDraw.player.jid, finalRoom.players[finalRoom.turnIndex].jid],
+        );
+        this.scheduleTurnWatchdog(groupJid, groupLabel);
+        return;
+      }
+
+      const topCard = finalRoom.discardPile[finalRoom.discardPile.length - 1];
       await this.enqueueText(
         groupJid,
-        `⏰ Waktu habis! *@${result.player.name}* otomatis menarik ${result.drawnCards.length} kartu.\n\n${formatTurnMessage(result.room, topCard)}`,
-        [result.player.jid, result.room.players[result.room.turnIndex].jid],
+        `⏰ Waktu habis! Bot otomatis memainkan *${formatCardLabel(playRes.playedCard)}* untuk *@${actorName}*.\n\n${formatTurnMessage(finalRoom, topCard)}`,
+        [timedOutPlayerJid, finalRoom.players[finalRoom.turnIndex].jid],
       );
       this.scheduleTurnWatchdog(groupJid, groupLabel);
     } catch {
@@ -844,17 +1095,36 @@ export async function startWhatsAppBot(
     },
   });
 
+  const msgRetryMap = new Map<string, unknown>();
+  const msgRetryCounterCache: CacheStore = {
+    get<T>(key: string): T | undefined {
+      return msgRetryMap.get(key) as T | undefined;
+    },
+    set<T>(key: string, value: T): void {
+      if (msgRetryMap.size >= 1000) {
+        const oldest = msgRetryMap.keys().next().value;
+        if (oldest) msgRetryMap.delete(oldest);
+      }
+      msgRetryMap.set(key, value);
+    },
+    del(key: string): void {
+      msgRetryMap.delete(key);
+    },
+    flushAll(): void {
+      msgRetryMap.clear();
+    },
+  };
+
   const groupMetaCache = new Map<
     string,
-    { subject?: string; adminJids: Set<string>; expiresAt: number }
+    { meta: GroupMetadata; adminJids: Set<string>; expiresAt: number }
   >();
   const GROUP_META_TTL_MS = 5 * 60 * 1000;
 
-  async function resolveGroupContext(
+  async function getCachedGroupEntry(
     sock: ReturnType<typeof makeWASocket>,
     chatJid: string,
-    senderJid: string,
-  ): Promise<{ groupName?: string; isGroupAdmin: boolean }> {
+  ): Promise<{ meta: GroupMetadata; adminJids: Set<string>; expiresAt: number } | undefined> {
     const now = Date.now();
     let cached = groupMetaCache.get(chatJid);
     if (!cached || cached.expiresAt <= now) {
@@ -871,17 +1141,29 @@ export async function startWhatsAppBot(
           }
         }
         cached = {
-          subject: meta.subject,
+          meta,
           adminJids,
           expiresAt: now + GROUP_META_TTL_MS,
         };
         groupMetaCache.set(chatJid, cached);
       } catch {
-        return { isGroupAdmin: false };
+        return cached;
       }
     }
+    return cached;
+  }
+
+  async function resolveGroupContext(
+    sock: ReturnType<typeof makeWASocket>,
+    chatJid: string,
+    senderJid: string,
+  ): Promise<{ groupName?: string; isGroupAdmin: boolean }> {
+    const cached = await getCachedGroupEntry(sock, chatJid);
+    if (!cached) {
+      return { isGroupAdmin: false };
+    }
     return {
-      groupName: cached.subject,
+      groupName: cached.meta.subject,
       isGroupAdmin: cached.adminJids.has(senderJid),
     };
   }
@@ -899,6 +1181,11 @@ export async function startWhatsAppBot(
       },
       logger: baileysLogger,
       printQRInTerminal: false,
+      syncFullHistory: false,
+      shouldSyncHistoryMessage: () => false,
+      markOnlineOnConnect: false,
+      msgRetryCounterCache,
+      cachedGroupMetadata: async (jid) => (await getCachedGroupEntry(sock, jid))?.meta,
       getMessage: async (key) => (key.id ? sentMessages.get(key.id) : undefined),
     });
     activeSock = sock;

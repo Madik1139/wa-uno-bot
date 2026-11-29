@@ -7,7 +7,9 @@ import {
   forfeitPlayer,
   getActiveColor,
   joinRoom,
+  pickAutoPlayCard,
   playCard,
+  playComboCards,
   sortHand,
   startGame,
   UnoEngineError,
@@ -355,5 +357,57 @@ describe('UNO Core Game Engine (docs/07-TEST-PLAN.md)', () => {
     for (const player of started.players) {
       expect(player.hand).toEqual(sortHand(player.hand));
     }
+  });
+
+  it('playComboCards plays multiple same-value cards and rejects mixed values', () => {
+    const room = makePlayingRoom({
+      players: [
+        makePlayer('p0@s.whatsapp.net', 'Player 0', [
+          { id: 'yellow_4_a', color: 'yellow', value: '4' },
+          { id: 'green_4_a', color: 'green', value: '4' },
+          { id: 'blue_7_a', color: 'blue', value: '7' },
+        ]),
+        makePlayer('p1@s.whatsapp.net', 'Player 1', [{ id: 'red_1_a', color: 'red', value: '1' }]),
+      ],
+      discardPile: [{ id: 'red_4_a', color: 'red', value: '4' }],
+      turnIndex: 0,
+    });
+
+    expect(() =>
+      playComboCards(room, 'p0@s.whatsapp.net', ['yellow_4_a', 'blue_7_a']),
+    ).toThrow('INVALID_COMBO_VALUES');
+
+    const res = playComboCards(room, 'p0@s.whatsapp.net', ['yellow_4_a', 'green_4_a']);
+    expect(res.playedCards).toHaveLength(2);
+    expect(res.room.players[0].hand).toHaveLength(1);
+    expect(res.room.discardPile.at(-1)?.id).toBe('green_4_a');
+    expect(getActiveColor(res.room.discardPile.at(-1)!)).toBe('green');
+  });
+
+  it('pickAutoPlayCard prioritizes normal cards, then action, then wild with dominant hand color', () => {
+    const room = makePlayingRoom({
+      discardPile: [{ id: 'red_5_a', color: 'red', value: '5' }],
+    });
+    const player = makePlayer('p0@s.whatsapp.net', 'Player 0', [
+      { id: 'wild_1', color: 'wild', value: 'wild' },
+      { id: 'red_skip_a', color: 'red', value: 'skip' },
+      { id: 'red_9_a', color: 'red', value: '9' },
+    ]);
+    expect(pickAutoPlayCard(room, player)?.card.id).toBe('red_9_a');
+
+    const wildOnlyPlayer = makePlayer('p0@s.whatsapp.net', 'Player 0', [
+      { id: 'wild_1', color: 'wild', value: 'wild' },
+      { id: 'blue_2_a', color: 'blue', value: '2' },
+      { id: 'blue_3_a', color: 'blue', value: '3' },
+    ]);
+    expect(pickAutoPlayCard(room, wildOnlyPlayer)).toEqual({
+      card: { id: 'wild_1', color: 'wild', value: 'wild' },
+      chosenColor: 'blue',
+    });
+
+    const noMatchPlayer = makePlayer('p0@s.whatsapp.net', 'Player 0', [
+      { id: 'blue_2_a', color: 'blue', value: '2' },
+    ]);
+    expect(pickAutoPlayCard(room, noMatchPlayer)).toBeNull();
   });
 });

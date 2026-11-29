@@ -677,4 +677,140 @@ describe('UnoBotController End-to-End Flow (Milestone 4 DoD)', () => {
     expect(sentTexts).toHaveLength(2);
     expect(sentTexts[1].text).toContain('Jawaban untuk Budi: cara main uno gimana?');
   });
+
+  it('plays multi-card same-value combo via .1 2 in UnoBotController', async () => {
+    const sentTexts: Array<{ jid: string; text: string }> = [];
+    const sentStickers: Array<{ jid: string; buffer: Buffer }> = [];
+    const store = new RoomStore();
+
+    const controller = new UnoBotController({
+      transport: {
+        async sendText(jid, text) {
+          sentTexts.push({ jid, text });
+        },
+        async sendSticker(jid, buffer) {
+          sentStickers.push({ jid, buffer });
+        },
+      },
+      queue: new OutgoingQueue({ minDelayMs: 0, maxDelayMs: 0, sleep: async () => {} }),
+      store,
+      rateLimiter: new IncomingRateLimiter(0),
+    });
+
+    const groupJid = 'combo@g.us';
+    store.setRoom({
+      groupJid,
+      status: 'PLAYING',
+      hostJid: 'p1@s.whatsapp.net',
+      players: [
+        {
+          jid: 'p1@s.whatsapp.net',
+          name: 'Andi',
+          hand: [
+            { id: 'yellow_4_a', color: 'yellow', value: '4' },
+            { id: 'green_4_a', color: 'green', value: '4' },
+            { id: 'blue_9_a', color: 'blue', value: '9' },
+          ],
+          calledUno: false,
+        },
+        {
+          jid: 'p2@s.whatsapp.net',
+          name: 'Budi',
+          hand: [{ id: 'red_1_a', color: 'red', value: '1' }],
+          calledUno: false,
+        },
+      ],
+      turnIndex: 0,
+      direction: 1,
+      drawPile: [{ id: 'red_2_a', color: 'red', value: '2' }],
+      discardPile: [{ id: 'red_4_a', color: 'red', value: '4' }],
+      allowStacking: false,
+      pendingDrawStack: 0,
+      isProcessing: false,
+      updatedAt: Date.now(),
+    });
+
+    await controller.handleMessage({
+      chatJid: groupJid,
+      senderJid: 'p1@s.whatsapp.net',
+      senderName: 'Andi',
+      text: '.1 2',
+      isGroup: true,
+    });
+
+    const updated = store.getRoom(groupJid)!;
+    expect(updated.players[0].hand).toHaveLength(1);
+    expect(updated.discardPile.at(-1)?.id).toBe('green_4_a');
+    expect(sentStickers).toHaveLength(1);
+    expect(sentTexts.some((m) => m.text.includes('combo *2 kartu*'))).toBe(true);
+    expect(sentTexts.some((m) => m.text.includes('tinggal memiliki *1 KARTU*'))).toBe(true);
+  });
+
+  it('auto-plays a matching card on timeout when AFK_MODE=auto_play and auto-draws if none matches', async () => {
+    const sentTexts: Array<{ jid: string; text: string }> = [];
+    const sentStickers: Array<{ jid: string; buffer: Buffer }> = [];
+    const store = new RoomStore();
+
+    const controller = new UnoBotController({
+      transport: {
+        async sendText(jid, text) {
+          sentTexts.push({ jid, text });
+        },
+        async sendSticker(jid, buffer) {
+          sentStickers.push({ jid, buffer });
+        },
+      },
+      queue: new OutgoingQueue({ minDelayMs: 0, maxDelayMs: 0, sleep: async () => {} }),
+      store,
+      rateLimiter: new IncomingRateLimiter(0),
+      afkMode: 'auto_play',
+    });
+
+    const groupJid = 'afk-autoplay@g.us';
+    store.setRoom({
+      groupJid,
+      status: 'PLAYING',
+      hostJid: 'p1@s.whatsapp.net',
+      players: [
+        {
+          jid: 'p1@s.whatsapp.net',
+          name: 'Andi',
+          hand: [
+            { id: 'red_7_a', color: 'red', value: '7' },
+            { id: 'blue_9_a', color: 'blue', value: '9' },
+          ],
+          calledUno: false,
+        },
+        {
+          jid: 'p2@s.whatsapp.net',
+          name: 'Budi',
+          hand: [{ id: 'green_1_a', color: 'green', value: '1' }],
+          calledUno: false,
+        },
+      ],
+      turnIndex: 0,
+      direction: 1,
+      drawPile: [{ id: 'yellow_2_a', color: 'yellow', value: '2' }],
+      discardPile: [{ id: 'red_5_a', color: 'red', value: '5' }],
+      allowStacking: false,
+      pendingDrawStack: 0,
+      isProcessing: false,
+      updatedAt: Date.now(),
+    });
+
+    // Andi times out with red_7_a available -> auto-plays red_7_a
+    await controller.handleTurnTimeout(groupJid, 'p1@s.whatsapp.net', 'Grup');
+    const afterAndi = store.getRoom(groupJid)!;
+    expect(afterAndi.discardPile.at(-1)?.id).toBe('red_7_a');
+    expect(afterAndi.players[0].hand).toHaveLength(1);
+    expect(sentStickers).toHaveLength(1);
+    expect(sentTexts.some((m) => m.text.includes('otomatis memainkan *Merah 7*'))).toBe(true);
+
+    // Budi times out with only green_1_a (no match on red_7_a) -> falls back to auto-draw
+    await controller.handleTurnTimeout(groupJid, 'p2@s.whatsapp.net', 'Grup');
+    const afterBudi = store.getRoom(groupJid)!;
+    expect(afterBudi.players[1].hand).toHaveLength(2);
+    expect(sentTexts.some((m) => m.text.includes('otomatis menarik 1 kartu'))).toBe(true);
+    store.deleteRoom(groupJid);
+  });
 });

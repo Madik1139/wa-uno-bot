@@ -9,6 +9,7 @@ import type {
 
 export type UnoErrorCode =
   | 'INVALID_CARD_MATCH'
+  | 'INVALID_COMBO_VALUES'
   | 'MUST_STACK_OR_DRAW'
   | 'NOT_YOUR_TURN'
   | 'CARD_NOT_IN_HAND'
@@ -41,6 +42,15 @@ export interface DrawPileResult {
 export interface PlayCardResult {
   room: GameRoom;
   playedCard: Card;
+  winner?: Player;
+  penalizedPlayer?: Player;
+  penaltyCards: Card[];
+  recycled: boolean;
+}
+
+export interface PlayComboResult {
+  room: GameRoom;
+  playedCards: Card[];
   winner?: Player;
   penalizedPlayer?: Player;
   penaltyCards: Card[];
@@ -201,6 +211,61 @@ export function canPlayCard(card: Card, topCard: Card): boolean {
     return true;
   }
   return card.color === activeColor || card.value === topCard.value;
+}
+
+/**
+ * Picks the best legal card for an AFK auto-play turn, preferring normal cards -> action cards -> wilds.
+ * Returns null if the player has no playable card.
+ */
+export function pickAutoPlayCard(
+  room: GameRoom,
+  player: Player,
+): { card: Card; chosenColor?: ActiveColor } | null {
+  const topCard = room.discardPile[room.discardPile.length - 1];
+  const candidates = player.hand.filter((card) => {
+    if (room.pendingDrawStack > 0) {
+      return (
+        card.value === 'wild_draw4' ||
+        (card.value === 'draw2' && topCard?.value === 'draw2')
+      );
+    }
+    return topCard ? canPlayCard(card, topCard) : true;
+  });
+
+  if (candidates.length === 0) {
+    return null;
+  }
+
+  const priority = (card: Card): number => {
+    if (card.color !== 'wild') {
+      if (card.value === 'skip' || card.value === 'reverse' || card.value === 'draw2') {
+        return 1;
+      }
+      return 0;
+    }
+    return card.value === 'wild' ? 2 : 3;
+  };
+
+  const chosen = [...candidates].sort((a, b) => priority(a) - priority(b))[0];
+  if (chosen.color !== 'wild') {
+    return { card: chosen };
+  }
+
+  const counts: Record<ActiveColor, number> = { red: 0, yellow: 0, green: 0, blue: 0 };
+  for (const c of player.hand) {
+    if (c.id !== chosen.id && c.color !== 'wild') {
+      counts[c.color]++;
+    }
+  }
+  let bestColor: ActiveColor = 'red';
+  let bestCount = -1;
+  for (const color of MAIN_COLORS) {
+    if (counts[color] > bestCount) {
+      bestCount = counts[color];
+      bestColor = color;
+    }
+  }
+  return { card: chosen, chosenColor: bestColor };
 }
 
 /**
@@ -510,6 +575,148 @@ export function playCard(
   return {
     room: nextRoom,
     playedCard,
+    penalizedPlayer,
+    penaltyCards,
+    recycled,
+  };
+}
+
+/**
+ * Plays 2 or more cards with the same value in a single turn (combo).
+ * The first card must match the top discard card; the last card determines the active color.
+ */
+export function playComboCards(
+  room: GameRoom,
+  playerJid: string,
+  cardIds: string[],
+  chosenColor?: ActiveColor,
+  rng: () => number = Math.random,
+): PlayComboResult {
+  if (room.status !== 'PLAYING') {
+    throw new UnoEngineError('ROOM_NOT_PLAYING');
+  }
+
+  const currentPlayer = room.players[room.turnIndex];
+  if (!currentPlayer || currentPlayer.jid !== playerJid) {
+    throw new UnoEngineError('NOT_YOUR_TURN');
+  }
+
+  const uniqueIds = Array.from(new Set(cardIds));
+  if (uniqueIds.length < 2 || uniqueIds.length !== cardIds.length) {
+    throw new UnoEngineError('CARD_NOT_IN_HAND');
+  }
+
+  const cardsToPlay: Card[] = [];
+  for (const id of uniqueIds) {
+    const found = currentPlayer.hand.find((c) => c.id === id);
+    if (!found) {
+      throw new UnoEngineError('CARD_NOT_IN_HAND');
+    }
+    cardsToPlay.push(found);
+  }
+
+  const sharedValue = cardsToPlay[0].value;
+  if (!cardsToPlay.every((c) => c.value === sharedValue)) {
+    throw new UnoEngineError('INVALID_COMBO_VALUES');
+  }
+
+  const firstCard = cardsToPlay[0];
+  const topCard = room.discardPile[room.discardPile.length - 1];
+
+  if (room.pendingDrawStack > 0) {
+    const canStack =
+      firstCard.value === 'wild_draw4' ||
+      (firstCard.value === 'draw2' && topCard?.value === 'draw2');
+    if (!canStack) {
+      throw new UnoEngineError('MUST_STACK_OR_DRAW');
+    }
+  } else if (topCard && !canPlayCard(firstCard, topCard)) {
+    throw new UnoEngineError('INVALID_CARD_MATCH');
+  }
+
+  if (firstCard.color === 'wild' && !isValidActiveColor(chosenColor)) {
+    throw new UnoEngineError('INVALID_CHOSEN_COLOR');
+  }
+
+  let nextRoom = cloneRoom(room);
+  const player = nextRoom.players[nextRoom.turnIndex];
+
+  const playedCards: Card[] = [];
+  for (const id of uniqueIds) {
+    const idx = player.hand.findIndex((c) => c.id === id);
+    const [removed] = player.hand.splice(idx, 1);
+    const played: Card =
+      removed.color === 'wild'
+        ? { ...removed, chosenColor }
+        : { id: removed.id, color: removed.color, value: removed.value };
+    nextRoom.discardPile.push(played);
+    playedCards.push(played);
+  }
+  player.calledUno = false;
+
+  if (player.hand.length === 0) {
+    nextRoom.status = 'FINISHED';
+    nextRoom.winnerJid = player.jid;
+    nextRoom.updatedAt = Date.now();
+    return {
+      room: nextRoom,
+      playedCards,
+      winner: clonePlayer(player),
+      penaltyCards: [],
+      recycled: false,
+    };
+  }
+
+  const count = playedCards.length;
+  const playerCount = nextRoom.players.length;
+  let penaltyCards: Card[] = [];
+  let penalizedPlayer: Player | undefined;
+  let recycled = false;
+
+  if (sharedValue === 'reverse') {
+    if (playerCount === 2) {
+      const steps = count % 2 === 1 ? 2 : 1;
+      nextRoom.turnIndex = getNextTurnIndex(nextRoom.turnIndex, nextRoom.direction, playerCount, steps);
+    } else {
+      if (count % 2 === 1) {
+        nextRoom.direction = nextRoom.direction === 1 ? -1 : 1;
+      }
+      nextRoom.turnIndex = getNextTurnIndex(nextRoom.turnIndex, nextRoom.direction, playerCount, 1);
+    }
+  } else if (sharedValue === 'skip') {
+    nextRoom.turnIndex = getNextTurnIndex(
+      nextRoom.turnIndex,
+      nextRoom.direction,
+      playerCount,
+      count + 1,
+    );
+  } else if (sharedValue === 'draw2' || sharedValue === 'wild_draw4') {
+    const drawAmount = (sharedValue === 'draw2' ? 2 : 4) * count;
+    if (nextRoom.allowStacking) {
+      nextRoom.pendingDrawStack += drawAmount;
+      nextRoom.turnIndex = getNextTurnIndex(nextRoom.turnIndex, nextRoom.direction, playerCount, 1);
+    } else {
+      const targetIndex = getNextTurnIndex(nextRoom.turnIndex, nextRoom.direction, playerCount, 1);
+      const drawResult = drawCardsFromPile(nextRoom, drawAmount, rng);
+      nextRoom = drawResult.room;
+      recycled = drawResult.recycled;
+      penaltyCards = drawResult.drawn;
+      nextRoom.players[targetIndex].hand = sortHand([
+        ...nextRoom.players[targetIndex].hand,
+        ...penaltyCards.map(cloneCard),
+      ]);
+      nextRoom.players[targetIndex].calledUno = false;
+      penalizedPlayer = clonePlayer(nextRoom.players[targetIndex]);
+      nextRoom.turnIndex = getNextTurnIndex(nextRoom.turnIndex, nextRoom.direction, playerCount, 2);
+    }
+  } else {
+    nextRoom.turnIndex = getNextTurnIndex(nextRoom.turnIndex, nextRoom.direction, playerCount, 1);
+  }
+
+  nextRoom.updatedAt = Date.now();
+  return {
+    room: nextRoom,
+    playedCards,
     penalizedPlayer,
     penaltyCards,
     recycled,

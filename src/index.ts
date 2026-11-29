@@ -21,6 +21,9 @@ function shutdown(): void {
 
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+process.on('unhandledRejection', (err) => {
+  console.error('Unhandled promise rejection (kept alive):', err);
+});
 
 main().catch((err) => {
   console.error('Fatal error starting WA-UNO Bot:', err);

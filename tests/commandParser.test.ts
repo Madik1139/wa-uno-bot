@@ -93,6 +93,19 @@ describe('CommandParser & Security Specs (docs/10-SECURITY-ABUSE.md)', () => {
       type: 'ai',
       prompt: longPrompt,
     });
+    expect(parseCommand('.2 4')).toEqual({
+      type: 'play_combo',
+      indices: [2, 4],
+    });
+    expect(parseCommand('.2 .4 5')).toEqual({
+      type: 'play_combo',
+      indices: [2, 4, 5],
+    });
+    expect(parseCommand('.1,3 biru')).toEqual({
+      type: 'play_combo',
+      indices: [1, 3],
+      chosenColor: 'blue',
+    });
   });
 
   it('enforces 1500ms per-user cooldown', () => {
