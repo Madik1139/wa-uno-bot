@@ -480,6 +480,7 @@ describe('UNO Core Game Engine (docs/07-TEST-PLAN.md)', () => {
         zeroRotate: true,
         sevenSwap: true,
         drawUntilPlayable: false,
+        continueAfterWin: false,
         afkMode: 'auto_play',
         initialHandSize: 7,
       },
@@ -511,6 +512,7 @@ describe('UNO Core Game Engine (docs/07-TEST-PLAN.md)', () => {
         zeroRotate: true,
         sevenSwap: false,
         drawUntilPlayable: true,
+        continueAfterWin: false,
         afkMode: 'auto_play',
         initialHandSize: 7,
       },
@@ -524,5 +526,46 @@ describe('UNO Core Game Engine (docs/07-TEST-PLAN.md)', () => {
     });
     const drawRes = drawCard(drawRoom, 'p0@s.whatsapp.net');
     expect(drawRes.drawnCards.map((c) => c.id)).toEqual(['green_8_a', 'blue_7_a', 'red_2_a']);
+  });
+
+  it('continueAfterWin keeps 3-player game going until 2nd player finishes', () => {
+    const room = makePlayingRoom({
+      rules: {
+        allowStacking: false,
+        allowCombo: true,
+        zeroRotate: true,
+        sevenSwap: false,
+        drawUntilPlayable: false,
+        continueAfterWin: true,
+        afkMode: 'auto_play',
+        initialHandSize: 7,
+      },
+      players: [
+        makePlayer('p0@s.whatsapp.net', 'P0', [{ id: 'red_9_a', color: 'red', value: '9' }]),
+        makePlayer('p1@s.whatsapp.net', 'P1', [{ id: 'red_1_a', color: 'red', value: '1' }]),
+        makePlayer('p2@s.whatsapp.net', 'P2', [{ id: 'blue_2_a', color: 'blue', value: '2' }]),
+      ],
+      discardPile: [{ id: 'red_5_a', color: 'red', value: '5' }],
+      turnIndex: 0,
+    });
+
+    const firstFinish = playCard(room, 'p0@s.whatsapp.net', 'red_9_a');
+    expect(firstFinish.room.status).toBe('PLAYING');
+    expect(firstFinish.winner).toBeUndefined();
+    expect(firstFinish.finishedPlayer?.jid).toBe('p0@s.whatsapp.net');
+    expect(firstFinish.room.players.map((p) => p.jid)).toEqual([
+      'p1@s.whatsapp.net',
+      'p2@s.whatsapp.net',
+    ]);
+    expect(firstFinish.room.turnIndex).toBe(0);
+
+    // P1 finishes next -> game ends with P0 as #1 winner and podium [P0, P1]
+    const secondFinish = playCard(firstFinish.room, 'p1@s.whatsapp.net', 'red_1_a');
+    expect(secondFinish.room.status).toBe('FINISHED');
+    expect(secondFinish.winner?.jid).toBe('p0@s.whatsapp.net');
+    expect(secondFinish.room.finishedPlayers?.map((p) => p.jid)).toEqual([
+      'p0@s.whatsapp.net',
+      'p1@s.whatsapp.net',
+    ]);
   });
 });

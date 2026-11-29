@@ -47,7 +47,7 @@ import {
 import { getCardStickerBuffer } from '../store/assetCache.js';
 import { RoomStore, RoomStoreError, roomStore as defaultRoomStore } from '../store/roomStore.js';
 import type { StatsRepository } from '../store/statsRepository.js';
-import type { Card, GameRoom } from '../types/game.js';
+import type { Card, GameRoom, RoomRules } from '../types/game.js';
 import { GeminiAiClient, type AiResponder } from './aiClient.js';
 import {
   findMatchingCardInHand,
@@ -103,6 +103,7 @@ export class UnoBotController {
   private readonly allowStacking: boolean;
   private readonly afkMode: 'auto_play' | 'auto_draw';
   private readonly stats?: StatsRepository;
+  private readonly savedGroupRules = new Map<string, Partial<RoomRules>>();
 
   constructor(options: UnoBotControllerOptions) {
     this.transport = options.transport;
@@ -293,12 +294,16 @@ export class UnoBotController {
             await this.enqueueText(groupJid, 'ℹ️ Meja UNO sudah aktif di grup ini.');
             return;
           }
+          const persistedRules =
+            this.savedGroupRules.get(groupJid) ??
+            this.stats?.getGroupRules(groupJid) ??
+            undefined;
           const newRoom = createRoom(
             groupJid,
             ctx.senderJid,
             ctx.senderName,
             this.allowStacking,
-            { afkMode: this.afkMode },
+            { afkMode: this.afkMode, ...persistedRules },
           );
           this.store.setRoom(newRoom);
           this.store.startLobbyTimer(groupJid, (gid) => {
@@ -491,10 +496,18 @@ export class UnoBotController {
           await this.enqueueSticker(groupJid, getCardStickerBuffer(lastPlayed));
 
           if (result.winner) {
+            const allParticipants = Array.from(
+              new Map(
+                [...(result.room.finishedPlayers ?? []), ...result.room.players].map((p) => [
+                  p.jid,
+                  p,
+                ]),
+              ).values(),
+            );
             this.stats?.recordMatch({
               groupJid,
               winner: result.winner,
-              players: result.room.players,
+              players: allParticipants,
             });
             await this.enqueueText(
               groupJid,
@@ -502,6 +515,18 @@ export class UnoBotController {
               [result.winner.jid],
             );
             this.store.deleteRoom(groupJid);
+            return;
+          }
+
+          if (result.finishedPlayer) {
+            const rank = result.room.finishedPlayers?.length ?? 1;
+            const topCard = result.room.discardPile[result.room.discardPile.length - 1];
+            await this.enqueueText(
+              groupJid,
+              `🎉 *JUARA #${rank}!* *@${result.finishedPlayer.name}* menghabiskan kartunya lewat combo!\nPermainan lanjut untuk *${result.room.players.length} pemain* tersisa.\n\n${formatTurnMessage(result.room, topCard)}`,
+              [result.finishedPlayer.jid, result.room.players[result.room.turnIndex].jid],
+            );
+            this.scheduleTurnWatchdog(groupJid, groupLabel);
             return;
           }
 
@@ -677,10 +702,18 @@ export class UnoBotController {
           await this.enqueueSticker(groupJid, getCardStickerBuffer(result.playedCard));
 
           if (result.winner) {
+            const allParticipants = Array.from(
+              new Map(
+                [...(result.room.finishedPlayers ?? []), ...result.room.players].map((p) => [
+                  p.jid,
+                  p,
+                ]),
+              ).values(),
+            );
             this.stats?.recordMatch({
               groupJid,
               winner: result.winner,
-              players: result.room.players,
+              players: allParticipants,
             });
             await this.enqueueText(
               groupJid,
@@ -688,6 +721,18 @@ export class UnoBotController {
               [result.winner.jid],
             );
             this.store.deleteRoom(groupJid);
+            return;
+          }
+
+          if (result.finishedPlayer) {
+            const rank = result.room.finishedPlayers?.length ?? 1;
+            const topCard = result.room.discardPile[result.room.discardPile.length - 1];
+            await this.enqueueText(
+              groupJid,
+              `🎉 *JUARA #${rank}!* *@${result.finishedPlayer.name}* telah menghabiskan kartunya!\nPermainan lanjut untuk *${result.room.players.length} pemain* tersisa.\n\n${formatTurnMessage(result.room, topCard)}`,
+              [result.finishedPlayer.jid, result.room.players[result.room.turnIndex].jid],
+            );
+            this.scheduleTurnWatchdog(groupJid, groupLabel);
             return;
           }
 
@@ -937,6 +982,7 @@ export class UnoBotController {
                 zeroRotate: false,
                 sevenSwap: false,
                 drawUntilPlayable: false,
+                continueAfterWin: false,
                 afkMode: 'auto_draw',
                 initialHandSize: 7,
               };
@@ -949,6 +995,7 @@ export class UnoBotController {
                 zeroRotate: true,
                 sevenSwap: true,
                 drawUntilPlayable: true,
+                continueAfterWin: true,
                 afkMode: 'auto_play',
                 initialHandSize: 7,
               };
@@ -970,6 +1017,10 @@ export class UnoBotController {
             case 'draw':
             case 'tarik':
               patch = { drawUntilPlayable: parseBool(cmd.value, cur.drawUntilPlayable) };
+              break;
+            case 'lanjut':
+            case 'continue':
+              patch = { continueAfterWin: parseBool(cmd.value, cur.continueAfterWin) };
               break;
             case 'afk':
               if (cmd.value === 'play' || cmd.value === 'auto_play') {
@@ -1003,6 +1054,9 @@ export class UnoBotController {
             this.store.setRoom(next);
             return next;
           });
+          const savedRules = getEffectiveRules(updated);
+          this.savedGroupRules.set(groupJid, savedRules);
+          this.stats?.saveGroupRules(groupJid, savedRules);
           await this.enqueueText(groupJid, formatRoomRulesMessage(updated));
           return;
         }
@@ -1127,10 +1181,18 @@ export class UnoBotController {
       await this.enqueueSticker(groupJid, getCardStickerBuffer(playRes.playedCard));
 
       if (playRes.winner) {
+        const allParticipants = Array.from(
+          new Map(
+            [...(playRes.room.finishedPlayers ?? []), ...playRes.room.players].map((p) => [
+              p.jid,
+              p,
+            ]),
+          ).values(),
+        );
         this.stats?.recordMatch({
           groupJid,
           winner: playRes.winner,
-          players: playRes.room.players,
+          players: allParticipants,
         });
         await this.enqueueText(
           groupJid,
@@ -1138,6 +1200,18 @@ export class UnoBotController {
           [timedOutPlayerJid, playRes.winner.jid],
         );
         this.store.deleteRoom(groupJid);
+        return;
+      }
+
+      if (playRes.finishedPlayer) {
+        const rank = playRes.room.finishedPlayers?.length ?? 1;
+        const topCard = playRes.room.discardPile[playRes.room.discardPile.length - 1];
+        await this.enqueueText(
+          groupJid,
+          `⏰ Waktu habis! Bot otomatis memainkan *${formatCardLabel(playRes.playedCard)}* untuk *@${actorName}*.\n🎉 *JUARA #${rank}!* *@${playRes.finishedPlayer.name}* menghabiskan kartunya! Permainan lanjut untuk *${playRes.room.players.length} pemain* tersisa.\n\n${formatTurnMessage(playRes.room, topCard)}`,
+          [playRes.finishedPlayer.jid, playRes.room.players[playRes.room.turnIndex].jid],
+        );
+        this.scheduleTurnWatchdog(groupJid, groupLabel);
         return;
       }
 

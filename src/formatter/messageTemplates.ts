@@ -53,6 +53,7 @@ export function formatLobbyMessage(room: GameRoom): string {
     rules.zeroRotate ? '0 Tukar Arah' : null,
     rules.sevenSwap ? '7 Tukar Kartu' : null,
     rules.drawUntilPlayable ? 'Draw Until Playable' : null,
+    rules.continueAfterWin ? 'Lanjut Setelah Menang' : null,
   ].filter(Boolean);
 
   return [
@@ -80,6 +81,7 @@ export function formatRoomRulesMessage(
     `• Kartu 0 Tukar Arah (\`${prefix}rule zero\`): ${flag(r.zeroRotate)}`,
     `• Kartu 7 Tukar Kartu (\`${prefix}rule seven\`): ${flag(r.sevenSwap)}`,
     `• Tarik Hingga Cocok (\`${prefix}rule draw\`): ${flag(r.drawUntilPlayable)}`,
+    `• Lanjut Setelah Menang (\`${prefix}rule lanjut\`): ${flag(r.continueAfterWin)}`,
     `• Saat Waktu Habis (\`${prefix}rule afk\`): *${r.afkMode === 'auto_play' ? 'Auto-Play' : 'Auto-Draw'}*`,
     `• Jumlah Kartu Awal (\`${prefix}rule cards 7\`): *${r.initialHandSize} kartu*`,
     '',
@@ -122,15 +124,29 @@ export function formatOneCardWarning(player: Player): string {
 }
 
 export function formatWinnerMessage(room: GameRoom, winner: Player): string {
+  const finishers = room.finishedPlayers ?? [winner];
+  const podiumLines =
+    finishers.length > 1
+      ? [
+          '🏅 *Podium Juara:*',
+          ...finishers.map((p, idx) => {
+            const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `${idx + 1}.`;
+            return `${medal} *${p.name}*`;
+          }),
+          '',
+        ]
+      : [];
+
   const remainingHandsList = room.players
-    .filter((p) => p.jid !== winner.jid)
+    .filter((p) => p.jid !== winner.jid && p.hand.length > 0)
     .map((p) => `- ${p.name}: ${p.hand.length} kartu`)
     .join('\n');
 
   return [
     '🏆 *PERMAINAN SELESAI!*',
-    `Selamat kepada *@${winner.name}* sebagai pemenang!`,
+    `Selamat kepada *@${winner.name}* sebagai juara #1!`,
     '',
+    ...podiumLines,
     '📊 *Sisa Kartu Pemain Lain:*',
     remainingHandsList || '- Tidak ada',
     '',

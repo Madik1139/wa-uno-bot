@@ -125,4 +125,26 @@ describe('StatsRepository & Leaderboard (Milestone 5)', () => {
     expect(sent[1].text).toContain('LEADERBOARD UNO');
     expect(sent[1].text).toContain('Andi');
   });
+
+  it('persists and retrieves per-group rules', () => {
+    const repo = new StatsRepository(':memory:');
+    repos.push(repo);
+
+    expect(repo.getGroupRules('g1@g.us')).toBeNull();
+    repo.saveGroupRules('g1@g.us', {
+      allowStacking: true,
+      allowCombo: true,
+      zeroRotate: true,
+      sevenSwap: true,
+      drawUntilPlayable: false,
+      continueAfterWin: true,
+      afkMode: 'auto_play',
+      initialHandSize: 5,
+    });
+    expect(repo.getGroupRules('g1@g.us')).toMatchObject({
+      sevenSwap: true,
+      continueAfterWin: true,
+      initialHandSize: 5,
+    });
+  });
 });

@@ -26,6 +26,7 @@ export interface RoomRules {
   zeroRotate: boolean;
   sevenSwap: boolean;
   drawUntilPlayable: boolean;
+  continueAfterWin: boolean;
   afkMode: 'auto_play' | 'auto_draw';
   initialHandSize: number;
 }
@@ -35,6 +36,7 @@ export interface GameRoom {
   status: 'LOBBY' | 'DEALING' | 'PLAYING' | 'FINISHED';
   hostJid: string;
   players: Player[];
+  finishedPlayers?: Player[];
   turnIndex: number;
   direction: 1 | -1;
   drawPile: Card[];

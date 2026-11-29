@@ -949,9 +949,24 @@ describe('UnoBotController End-to-End Flow (Milestone 4 DoD)', () => {
     });
 
     const started = store.getRoom(groupJid)!;
-    expect(started.players[0].hand).toHaveLength(5);
+    expect(started.players[1].hand).toHaveLength(5);
     expect(started.rules?.sevenSwap).toBe(true);
     expect(started.rules?.drawUntilPlayable).toBe(true);
+    expect(started.rules?.continueAfterWin).toBe(true);
+    store.deleteRoom(groupJid);
+
+    // Opening a new round in the same group automatically inherits saved rules!
+    await controller.handleMessage({
+      chatJid: groupJid,
+      senderJid: 'p1@s.whatsapp.net',
+      senderName: 'Andi',
+      text: '.uno',
+      isGroup: true,
+    });
+    const newRound = store.getRoom(groupJid)!;
+    expect(newRound.rules?.initialHandSize).toBe(5);
+    expect(newRound.rules?.sevenSwap).toBe(true);
+    expect(newRound.rules?.continueAfterWin).toBe(true);
     store.deleteRoom(groupJid);
   });
 });

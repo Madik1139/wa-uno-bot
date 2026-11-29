@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import type { Card, Player } from '../types/game.js';
+import type { Card, Player, RoomRules } from '../types/game.js';
 
 export interface PlayerRankInfo {
   playerJid: string;
@@ -89,7 +89,39 @@ export class StatsRepository {
         FOREIGN KEY (match_id) REFERENCES game_match(match_id),
         FOREIGN KEY (player_jid) REFERENCES player_profile(player_jid)
       );
+
+      CREATE TABLE IF NOT EXISTS group_rules (
+        group_jid TEXT PRIMARY KEY,
+        rules_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
     `);
+  }
+
+  getGroupRules(groupJid: string): Partial<RoomRules> | null {
+    const row = this.db
+      .prepare('SELECT rules_json AS rulesJson FROM group_rules WHERE group_jid = ?')
+      .get(groupJid) as { rulesJson: string } | undefined;
+    if (!row) return null;
+    try {
+      return JSON.parse(row.rulesJson) as Partial<RoomRules>;
+    } catch {
+      return null;
+    }
+  }
+
+  saveGroupRules(groupJid: string, rules: RoomRules): void {
+    this.db
+      .prepare(
+        `
+        INSERT INTO group_rules (group_jid, rules_json, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(group_jid) DO UPDATE SET
+          rules_json = excluded.rules_json,
+          updated_at = excluded.updated_at
+      `,
+      )
+      .run(groupJid, JSON.stringify(rules), new Date().toISOString());
   }
 
   /**
