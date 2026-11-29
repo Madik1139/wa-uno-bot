@@ -20,6 +20,16 @@ export interface Player {
   calledUno: boolean;
 }
 
+export interface RoomRules {
+  allowStacking: boolean;
+  allowCombo: boolean;
+  zeroRotate: boolean;
+  sevenSwap: boolean;
+  drawUntilPlayable: boolean;
+  afkMode: 'auto_play' | 'auto_draw';
+  initialHandSize: number;
+}
+
 export interface GameRoom {
   groupJid: string;
   status: 'LOBBY' | 'DEALING' | 'PLAYING' | 'FINISHED';
@@ -30,6 +40,7 @@ export interface GameRoom {
   drawPile: Card[];
   discardPile: Card[];
   allowStacking: boolean;
+  rules?: RoomRules;
   pendingDrawStack: number;
   isProcessing: boolean;
   turnTimer?: NodeJS.Timeout;

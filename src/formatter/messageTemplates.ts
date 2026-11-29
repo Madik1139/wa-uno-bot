@@ -1,4 +1,4 @@
-import { getActiveColor } from '../engine/unoEngine.js';
+import { getActiveColor, getEffectiveRules } from '../engine/unoEngine.js';
 import type { PlayerRankInfo } from '../store/statsRepository.js';
 import type { Card, CardColor, CardValue, GameRoom, Player } from '../types/game.js';
 
@@ -46,6 +46,14 @@ export function formatCardLabel(card: Card): string {
 export function formatLobbyMessage(room: GameRoom): string {
   const host = room.players.find((p) => p.jid === room.hostJid) ?? room.players[0];
   const playerLines = room.players.map((p, idx) => `${idx + 1}. ${p.name}`).join('\n');
+  const rules = getEffectiveRules(room);
+  const activeTags = [
+    rules.allowStacking ? 'Stack +2/+4' : null,
+    rules.allowCombo ? 'Combo' : null,
+    rules.zeroRotate ? '0 Tukar Arah' : null,
+    rules.sevenSwap ? '7 Tukar Kartu' : null,
+    rules.drawUntilPlayable ? 'Draw Until Playable' : null,
+  ].filter(Boolean);
 
   return [
     '🎴 *MEJA UNO DIBUKA!*',
@@ -53,8 +61,29 @@ export function formatLobbyMessage(room: GameRoom): string {
     `Pemain (${room.players.length}/10):`,
     playerLines,
     '',
+    `⚙️ *Aturan (${rules.initialHandSize} kartu, AFK ${rules.afkMode === 'auto_play' ? 'Auto-Play' : 'Auto-Draw'}):* ${activeTags.join(', ') || 'Standar'}`,
     'Ketik *.join* untuk ikut bermain (Min. 2 pemain).',
-    'Ketik *.start* jika semua sudah siap.',
+    'Ketik *.rule* untuk atur mode permainan, atau *.start* untuk mulai!',
+  ].join('\n');
+}
+
+export function formatRoomRulesMessage(
+  room: GameRoom,
+  prefix = process.env.BOT_PREFIX || '.',
+): string {
+  const r = getEffectiveRules(room);
+  const flag = (v: boolean) => (v ? '✅ ON' : '❌ OFF');
+  return [
+    '⚙️ *ATURAN MEJA UNO SAAT INI*',
+    `• Tumpuk +2/+4 (\`${prefix}rule stack\`): ${flag(r.allowStacking)}`,
+    `• Combo Angka Sama (\`${prefix}rule combo\`): ${flag(r.allowCombo)}`,
+    `• Kartu 0 Tukar Arah (\`${prefix}rule zero\`): ${flag(r.zeroRotate)}`,
+    `• Kartu 7 Tukar Kartu (\`${prefix}rule seven\`): ${flag(r.sevenSwap)}`,
+    `• Tarik Hingga Cocok (\`${prefix}rule draw\`): ${flag(r.drawUntilPlayable)}`,
+    `• Saat Waktu Habis (\`${prefix}rule afk\`): *${r.afkMode === 'auto_play' ? 'Auto-Play' : 'Auto-Draw'}*`,
+    `• Jumlah Kartu Awal (\`${prefix}rule cards 7\`): *${r.initialHandSize} kartu*`,
+    '',
+    `🎛️ *Preset cepat:* \`${prefix}rule standar\` | \`${prefix}rule seru\``,
   ].join('\n');
 }
 
@@ -130,6 +159,10 @@ export function formatErrorMessage(code: string): string {
       return '❌ Kartu tidak cocok dengan warna atau nilai kartu aktif!';
     case 'INVALID_COMBO_VALUES':
       return '❌ Combo ditolak! Semua kartu yang dibuang bersamaan harus memiliki *angka/simbol yang sama*.';
+    case 'COMBO_DISABLED':
+      return '🚫 Aturan *Combo* sedang dimatikan di meja ini.';
+    case 'INVALID_RULE_VALUE':
+      return '❓ Nilai aturan tidak valid. Jumlah kartu awal harus antara *3* sampai *12*.';
     case 'MUST_STACK_OR_DRAW':
       return '⚡ Ada tumpukan hukuman aktif! Balas dengan kartu `+2` / `+4` yang sah atau ketik `.draw` untuk mengambil kartu.';
     case 'NOT_YOUR_TURN':
@@ -199,7 +232,8 @@ export function formatHelpMessage(prefix = process.env.BOT_PREFIX || '.'): strin
     `• \`${prefix}uno\` — Buka meja permainan baru`,
     `• \`${prefix}join\` (\`${prefix}j\`) — Gabung ke meja (2–10 pemain)`,
     `• \`${prefix}leave\` — Keluar lobi / menyerah saat main`,
-    `• \`${prefix}start\` — Mulai permainan & bagi 7 kartu ke DM`,
+    `• \`${prefix}start\` — Mulai permainan & bagi kartu ke DM`,
+    `• \`${prefix}rule\` — Lihat / ubah aturan meja di lobi`,
     `• \`${prefix}stop\` — Hentikan game (Host / Admin Grup)`,
     '',
     '🃏 *Bermain Cepat Saat Giliran (Di Grup):*',
@@ -207,6 +241,7 @@ export function formatHelpMessage(prefix = process.env.BOT_PREFIX || '.'): strin
     `• \`${prefix}2 4\` — Combo! Buang 2+ kartu bernilai sama sekaligus`,
     `• \`${prefix}kuning 8\` / \`${prefix}8 kuning\` — Mainkan langsung berdasarkan warna & nilai`,
     `• \`${prefix}wild biru\` / \`${prefix}+4 merah\` — Mainkan Wild / Wild +4 & pilih warna`,
+    `• _Aturan Kartu 0:_ Semua pemain bertukar kartu sesuai arah permainan`,
     `• \`${prefix}draw\` (\`${prefix}d\`) — Tarik kartu dari dek`,
     `• \`${prefix}uno!\` (\`${prefix}u\`) — Teriak UNO saat kartu tersisa 1`,
     `• \`${prefix}catch\` (\`${prefix}c\`) — Tangkap lawan yang lupa teriak UNO (+2 kartu)`,

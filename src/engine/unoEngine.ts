@@ -5,11 +5,14 @@ import type {
   CardValue,
   GameRoom,
   Player,
+  RoomRules,
 } from '../types/game.js';
 
 export type UnoErrorCode =
   | 'INVALID_CARD_MATCH'
   | 'INVALID_COMBO_VALUES'
+  | 'COMBO_DISABLED'
+  | 'INVALID_RULE_VALUE'
   | 'MUST_STACK_OR_DRAW'
   | 'NOT_YOUR_TURN'
   | 'CARD_NOT_IN_HAND'
@@ -46,6 +49,8 @@ export interface PlayCardResult {
   penalizedPlayer?: Player;
   penaltyCards: Card[];
   recycled: boolean;
+  handsRotated: boolean;
+  swappedWith?: Player;
 }
 
 export interface PlayComboResult {
@@ -55,6 +60,8 @@ export interface PlayComboResult {
   penalizedPlayer?: Player;
   penaltyCards: Card[];
   recycled: boolean;
+  handsRotated: boolean;
+  swappedWith?: Player;
 }
 
 export interface DrawCardResult {
@@ -126,10 +133,49 @@ function clonePlayer(player: Player): Player {
 function cloneRoom(room: GameRoom): GameRoom {
   return {
     ...room,
+    rules: room.rules ? { ...room.rules } : undefined,
     players: room.players.map(clonePlayer),
     drawPile: room.drawPile.map(cloneCard),
     discardPile: room.discardPile.map(cloneCard),
   };
+}
+
+export function getEffectiveRules(room: GameRoom): RoomRules {
+  return {
+    allowStacking: room.rules?.allowStacking ?? room.allowStacking,
+    allowCombo: room.rules?.allowCombo ?? true,
+    zeroRotate: room.rules?.zeroRotate ?? true,
+    sevenSwap: room.rules?.sevenSwap ?? false,
+    drawUntilPlayable: room.rules?.drawUntilPlayable ?? false,
+    afkMode: room.rules?.afkMode ?? 'auto_play',
+    initialHandSize: room.rules?.initialHandSize ?? INITIAL_HAND_SIZE,
+  };
+}
+
+export function updateRoomRules(
+  room: GameRoom,
+  patch: Partial<RoomRules>,
+): GameRoom {
+  if (room.status !== 'LOBBY') {
+    throw new UnoEngineError('ROOM_NOT_LOBBY');
+  }
+  const current = getEffectiveRules(room);
+  const nextRules: RoomRules = {
+    ...current,
+    ...patch,
+  };
+  if (
+    !Number.isInteger(nextRules.initialHandSize) ||
+    nextRules.initialHandSize < 3 ||
+    nextRules.initialHandSize > 12
+  ) {
+    throw new UnoEngineError('INVALID_RULE_VALUE');
+  }
+  const nextRoom = cloneRoom(room);
+  nextRoom.rules = nextRules;
+  nextRoom.allowStacking = nextRules.allowStacking;
+  nextRoom.updatedAt = Date.now();
+  return nextRoom;
 }
 
 function isValidActiveColor(color: unknown): color is ActiveColor {
@@ -280,6 +326,41 @@ export function getNextTurnIndex(
   return (((currentIndex + direction * steps) % playerCount) + playerCount) % playerCount;
 }
 
+function rotateHands(players: Player[], direction: 1 | -1, steps = 1): void {
+  if (players.length < 2) return;
+  const snapshot = players.map((p) => p.hand.map(cloneCard));
+  for (let i = 0; i < players.length; i++) {
+    const targetIdx = getNextTurnIndex(i, direction, players.length, steps);
+    players[targetIdx].hand = snapshot[i];
+    players[targetIdx].calledUno = false;
+  }
+}
+
+function swapWithFewestCardsOpponent(
+  room: GameRoom,
+  actorIndex: number,
+): Player | undefined {
+  if (room.players.length < 2) return undefined;
+  let targetIdx = -1;
+  let minCards = Infinity;
+  for (let step = 1; step < room.players.length; step++) {
+    const idx = getNextTurnIndex(actorIndex, room.direction, room.players.length, step);
+    if (room.players[idx].hand.length < minCards) {
+      minCards = room.players[idx].hand.length;
+      targetIdx = idx;
+    }
+  }
+  if (targetIdx === -1) return undefined;
+  const actor = room.players[actorIndex];
+  const target = room.players[targetIdx];
+  const actorHand = actor.hand.map(cloneCard);
+  actor.hand = target.hand.map(cloneCard);
+  target.hand = actorHand;
+  actor.calledUno = false;
+  target.calledUno = false;
+  return clonePlayer(target);
+}
+
 /**
  * Draws `count` cards from `room.drawPile` without mutating `room`.
  * If `drawPile` runs out, recycles `discardPile` (except the top card) into a new shuffled `drawPile`.
@@ -331,7 +412,17 @@ export function createRoom(
   hostJid: string,
   hostName: string,
   allowStacking = false,
+  rules?: Partial<RoomRules>,
 ): GameRoom {
+  const effectiveRules: RoomRules = {
+    allowStacking: rules?.allowStacking ?? allowStacking,
+    allowCombo: rules?.allowCombo ?? true,
+    zeroRotate: rules?.zeroRotate ?? true,
+    sevenSwap: rules?.sevenSwap ?? false,
+    drawUntilPlayable: rules?.drawUntilPlayable ?? false,
+    afkMode: rules?.afkMode ?? 'auto_play',
+    initialHandSize: rules?.initialHandSize ?? INITIAL_HAND_SIZE,
+  };
   return {
     groupJid,
     status: 'LOBBY',
@@ -348,7 +439,8 @@ export function createRoom(
     direction: 1,
     drawPile: [],
     discardPile: [],
-    allowStacking,
+    allowStacking: effectiveRules.allowStacking,
+    rules: effectiveRules,
     pendingDrawStack: 0,
     isProcessing: false,
     updatedAt: Date.now(),
@@ -414,12 +506,13 @@ export function startGame(room: GameRoom, rng: () => number = Math.random): Game
   }
 
   const nextRoom = cloneRoom(room);
+  const rules = getEffectiveRules(nextRoom);
   let deck = shuffleDeck(createDeck(), rng);
 
   for (const player of nextRoom.players) {
     player.hand = [];
     player.calledUno = false;
-    for (let i = 0; i < INITIAL_HAND_SIZE; i++) {
+    for (let i = 0; i < rules.initialHandSize; i++) {
       const card = deck.pop();
       if (card) {
         player.hand.push(card);
@@ -530,7 +623,18 @@ export function playCard(
       winner: clonePlayer(player),
       penaltyCards: [],
       recycled: false,
+      handsRotated: false,
     };
+  }
+
+  const rules = getEffectiveRules(nextRoom);
+  let handsRotated = false;
+  let swappedWith: Player | undefined;
+  if (playedCard.value === '0' && rules.zeroRotate) {
+    rotateHands(nextRoom.players, nextRoom.direction, 1);
+    handsRotated = true;
+  } else if (playedCard.value === '7' && rules.sevenSwap) {
+    swappedWith = swapWithFewestCardsOpponent(nextRoom, nextRoom.turnIndex);
   }
 
   const playerCount = nextRoom.players.length;
@@ -578,6 +682,8 @@ export function playCard(
     penalizedPlayer,
     penaltyCards,
     recycled,
+    handsRotated,
+    swappedWith,
   };
 }
 
@@ -594,6 +700,9 @@ export function playComboCards(
 ): PlayComboResult {
   if (room.status !== 'PLAYING') {
     throw new UnoEngineError('ROOM_NOT_PLAYING');
+  }
+  if (!getEffectiveRules(room).allowCombo) {
+    throw new UnoEngineError('COMBO_DISABLED');
   }
 
   const currentPlayer = room.players[room.turnIndex];
@@ -664,7 +773,18 @@ export function playComboCards(
       winner: clonePlayer(player),
       penaltyCards: [],
       recycled: false,
+      handsRotated: false,
     };
+  }
+
+  const rules = getEffectiveRules(nextRoom);
+  let handsRotated = false;
+  let swappedWith: Player | undefined;
+  if (sharedValue === '0' && rules.zeroRotate) {
+    rotateHands(nextRoom.players, nextRoom.direction, playedCards.length);
+    handsRotated = true;
+  } else if (sharedValue === '7' && rules.sevenSwap && playedCards.length % 2 === 1) {
+    swappedWith = swapWithFewestCardsOpponent(nextRoom, nextRoom.turnIndex);
   }
 
   const count = playedCards.length;
@@ -720,6 +840,8 @@ export function playComboCards(
     penalizedPlayer,
     penaltyCards,
     recycled,
+    handsRotated,
+    swappedWith,
   };
 }
 
@@ -740,14 +862,37 @@ export function drawCard(
     throw new UnoEngineError('NOT_YOUR_TURN');
   }
 
-  const count = room.pendingDrawStack > 0 ? room.pendingDrawStack : 1;
-  const drawResult = drawCardsFromPile(room, count, rng);
-  const nextRoom = drawResult.room;
-  const player = nextRoom.players[nextRoom.turnIndex];
+  const rules = getEffectiveRules(room);
+  const topCard = room.discardPile[room.discardPile.length - 1];
+  let nextRoom = cloneRoom(room);
+  const drawnCards: Card[] = [];
+  let recycled = false;
 
+  if (room.pendingDrawStack === 0 && rules.drawUntilPlayable) {
+    const MAX_DRAW_UNTIL_PLAYABLE = 10;
+    for (let i = 0; i < MAX_DRAW_UNTIL_PLAYABLE; i++) {
+      const step = drawCardsFromPile(nextRoom, 1, rng);
+      nextRoom = step.room;
+      if (step.recycled) recycled = true;
+      if (step.drawn.length === 0) break;
+      const card = step.drawn[0];
+      drawnCards.push(card);
+      if (!topCard || canPlayCard(card, topCard)) {
+        break;
+      }
+    }
+  } else {
+    const count = room.pendingDrawStack > 0 ? room.pendingDrawStack : 1;
+    const drawResult = drawCardsFromPile(room, count, rng);
+    nextRoom = drawResult.room;
+    drawnCards.push(...drawResult.drawn);
+    recycled = drawResult.recycled;
+  }
+
+  const player = nextRoom.players[nextRoom.turnIndex];
   player.hand = sortHand([
     ...player.hand,
-    ...drawResult.drawn.map(cloneCard),
+    ...drawnCards.map(cloneCard),
   ]);
   player.calledUno = false;
   nextRoom.pendingDrawStack = 0;
@@ -762,8 +907,8 @@ export function drawCard(
   return {
     room: nextRoom,
     player: clonePlayer(player),
-    drawnCards: drawResult.drawn,
-    recycled: drawResult.recycled,
+    drawnCards,
+    recycled,
   };
 }
 

@@ -30,6 +30,7 @@ export type ParsedCommand =
   | { type: 'rank' }
   | { type: 'leaderboard' }
   | { type: 'help' }
+  | { type: 'rule'; action?: string; value?: string }
   | { type: 'ai'; prompt: string }
   | { type: 'ai_empty' }
   | { type: 'play'; args: PlayCommandArgs }
@@ -163,6 +164,14 @@ export function parseCommand(
     case 'bantuan':
     case 'perintah':
       return { type: 'help' };
+    case 'rule':
+    case 'rules':
+    case 'aturan':
+      return {
+        type: 'rule',
+        action: parts[1],
+        value: parts[2],
+      };
     case 'play':
     case 'p': {
       const arg1 = parts[1];

@@ -18,6 +18,7 @@ import {
   createRoom,
   drawCard,
   forfeitPlayer,
+  getEffectiveRules,
   joinRoom,
   leaveRoom,
   pickAutoPlayCard,
@@ -25,6 +26,7 @@ import {
   playComboCards,
   startGame,
   UnoEngineError,
+  updateRoomRules,
 } from '../engine/unoEngine.js';
 import {
   formatCardLabel,
@@ -38,6 +40,7 @@ import {
   formatLobbyMessage,
   formatOneCardWarning,
   formatPlayerRankMessage,
+  formatRoomRulesMessage,
   formatTurnMessage,
   formatWinnerMessage,
 } from '../formatter/messageTemplates.js';
@@ -295,6 +298,7 @@ export class UnoBotController {
             ctx.senderJid,
             ctx.senderName,
             this.allowStacking,
+            { afkMode: this.afkMode },
           );
           this.store.setRoom(newRoom);
           this.store.startLobbyTimer(groupJid, (gid) => {
@@ -502,26 +506,52 @@ export class UnoBotController {
           }
 
           const finalRoom = autoStackDraw ? autoStackDraw.room : result.room;
-          const actor = finalRoom.players.find((p) => p.jid === ctx.senderJid);
-          if (actor) {
-            await this.safeEnqueueDm(
-              actor.jid,
-              actor.name,
-              formatHandDmMessage(groupLabel, actor.hand),
-              groupJid,
-            );
-            if (actor.hand.length === 1) {
-              await this.enqueueText(groupJid, formatOneCardWarning(actor), [actor.jid]);
+          if (result.handsRotated) {
+            for (const p of finalRoom.players) {
+              await this.safeEnqueueDm(
+                p.jid,
+                p.name,
+                formatHandDmMessage(groupLabel, p.hand),
+                groupJid,
+              );
+              if (p.hand.length === 1) {
+                await this.enqueueText(groupJid, formatOneCardWarning(p), [p.jid]);
+              }
             }
-          }
+          } else {
+            const actor = finalRoom.players.find((p) => p.jid === ctx.senderJid);
+            if (actor) {
+              await this.safeEnqueueDm(
+                actor.jid,
+                actor.name,
+                formatHandDmMessage(groupLabel, actor.hand),
+                groupJid,
+              );
+              if (actor.hand.length === 1) {
+                await this.enqueueText(groupJid, formatOneCardWarning(actor), [actor.jid]);
+              }
+            }
 
-          if (result.penalizedPlayer) {
-            await this.safeEnqueueDm(
-              result.penalizedPlayer.jid,
-              result.penalizedPlayer.name,
-              formatHandDmMessage(groupLabel, result.penalizedPlayer.hand),
-              groupJid,
-            );
+            if (result.swappedWith) {
+              const target = finalRoom.players.find((p) => p.jid === result.swappedWith!.jid);
+              if (target) {
+                await this.safeEnqueueDm(
+                  target.jid,
+                  target.name,
+                  formatHandDmMessage(groupLabel, target.hand),
+                  groupJid,
+                );
+              }
+            }
+
+            if (result.penalizedPlayer) {
+              await this.safeEnqueueDm(
+                result.penalizedPlayer.jid,
+                result.penalizedPlayer.name,
+                formatHandDmMessage(groupLabel, result.penalizedPlayer.hand),
+                groupJid,
+              );
+            }
           }
 
           if (autoStackDraw) {
@@ -542,10 +572,18 @@ export class UnoBotController {
           }
 
           const topCard = finalRoom.discardPile[finalRoom.discardPile.length - 1];
+          const rotateNotice = result.handsRotated
+            ? '🔄 *KARTU 0!* Semua pemain bertukar kartu sesuai arah permainan! Cek DM untuk kartu barumu.\n\n'
+            : result.swappedWith
+              ? `🔀 *KARTU 7!* *@${ctx.senderName}* bertukar kartu dengan *@${result.swappedWith.name}*! Cek DM untuk kartu barumu.\n\n`
+              : '';
+          const mentions = result.swappedWith
+            ? [ctx.senderJid, result.swappedWith.jid, finalRoom.players[finalRoom.turnIndex].jid]
+            : [ctx.senderJid, finalRoom.players[finalRoom.turnIndex].jid];
           await this.enqueueText(
             groupJid,
-            `🔥 *@${ctx.senderName}* combo *${result.playedCards.length} kartu*!\n\n${formatTurnMessage(finalRoom, topCard)}`,
-            [ctx.senderJid, finalRoom.players[finalRoom.turnIndex].jid],
+            `🔥 *@${ctx.senderName}* combo *${result.playedCards.length} kartu*!\n${rotateNotice}${formatTurnMessage(finalRoom, topCard)}`,
+            mentions,
           );
           this.scheduleTurnWatchdog(groupJid, groupLabel);
           return;
@@ -654,26 +692,52 @@ export class UnoBotController {
           }
 
           const finalRoom = autoStackDraw ? autoStackDraw.room : result.room;
-          const actor = finalRoom.players.find((p) => p.jid === ctx.senderJid);
-          if (actor) {
-            await this.safeEnqueueDm(
-              actor.jid,
-              actor.name,
-              formatHandDmMessage(groupLabel, actor.hand),
-              groupJid,
-            );
-            if (actor.hand.length === 1) {
-              await this.enqueueText(groupJid, formatOneCardWarning(actor), [actor.jid]);
+          if (result.handsRotated) {
+            for (const p of finalRoom.players) {
+              await this.safeEnqueueDm(
+                p.jid,
+                p.name,
+                formatHandDmMessage(groupLabel, p.hand),
+                groupJid,
+              );
+              if (p.hand.length === 1) {
+                await this.enqueueText(groupJid, formatOneCardWarning(p), [p.jid]);
+              }
             }
-          }
+          } else {
+            const actor = finalRoom.players.find((p) => p.jid === ctx.senderJid);
+            if (actor) {
+              await this.safeEnqueueDm(
+                actor.jid,
+                actor.name,
+                formatHandDmMessage(groupLabel, actor.hand),
+                groupJid,
+              );
+              if (actor.hand.length === 1) {
+                await this.enqueueText(groupJid, formatOneCardWarning(actor), [actor.jid]);
+              }
+            }
 
-          if (result.penalizedPlayer) {
-            await this.safeEnqueueDm(
-              result.penalizedPlayer.jid,
-              result.penalizedPlayer.name,
-              formatHandDmMessage(groupLabel, result.penalizedPlayer.hand),
-              groupJid,
-            );
+            if (result.swappedWith) {
+              const target = finalRoom.players.find((p) => p.jid === result.swappedWith!.jid);
+              if (target) {
+                await this.safeEnqueueDm(
+                  target.jid,
+                  target.name,
+                  formatHandDmMessage(groupLabel, target.hand),
+                  groupJid,
+                );
+              }
+            }
+
+            if (result.penalizedPlayer) {
+              await this.safeEnqueueDm(
+                result.penalizedPlayer.jid,
+                result.penalizedPlayer.name,
+                formatHandDmMessage(groupLabel, result.penalizedPlayer.hand),
+                groupJid,
+              );
+            }
           }
 
           if (autoStackDraw) {
@@ -695,10 +759,18 @@ export class UnoBotController {
 
           const topCard =
             finalRoom.discardPile[finalRoom.discardPile.length - 1];
+          const rotateNotice = result.handsRotated
+            ? '🔄 *KARTU 0!* Semua pemain bertukar kartu sesuai arah permainan! Cek DM untuk kartu barumu.\n\n'
+            : result.swappedWith
+              ? `🔀 *KARTU 7!* *@${ctx.senderName}* bertukar kartu dengan *@${result.swappedWith.name}*! Cek DM untuk kartu barumu.\n\n`
+              : '';
+          const mentions = result.swappedWith
+            ? [ctx.senderJid, result.swappedWith.jid, finalRoom.players[finalRoom.turnIndex].jid]
+            : [finalRoom.players[finalRoom.turnIndex].jid];
           await this.enqueueText(
             groupJid,
-            formatTurnMessage(finalRoom, topCard),
-            [finalRoom.players[finalRoom.turnIndex].jid],
+            `${rotateNotice}${formatTurnMessage(finalRoom, topCard)}`,
+            mentions,
           );
           this.scheduleTurnWatchdog(groupJid, groupLabel);
           return;
@@ -823,6 +895,118 @@ export class UnoBotController {
           return;
         }
 
+        case 'rule': {
+          const existing = this.store.getRoom(groupJid);
+          if (!existing) {
+            await this.enqueueText(groupJid, formatErrorMessage('ROOM_NOT_FOUND'));
+            return;
+          }
+          if (!cmd.action) {
+            await this.enqueueText(groupJid, formatRoomRulesMessage(existing));
+            return;
+          }
+          if (existing.status !== 'LOBBY') {
+            await this.enqueueText(
+              groupJid,
+              'ℹ️ Aturan meja hanya bisa diubah di lobi sebelum *.start*.',
+            );
+            return;
+          }
+          if (existing.hostJid !== ctx.senderJid && ctx.isGroupAdmin !== true) {
+            await this.enqueueText(
+              groupJid,
+              '🚫 Hanya Host meja atau Admin Grup yang dapat mengubah aturan.',
+            );
+            return;
+          }
+
+          const cur = getEffectiveRules(existing);
+          const parseBool = (raw: string | undefined, fallback: boolean): boolean => {
+            if (raw === 'on' || raw === 'true' || raw === '1' || raw === 'aktif') return true;
+            if (raw === 'off' || raw === 'false' || raw === '0' || raw === 'mati') return false;
+            return !fallback;
+          };
+
+          let patch: Partial<typeof cur> | null = null;
+          switch (cmd.action) {
+            case 'standar':
+            case 'klasik':
+              patch = {
+                allowStacking: false,
+                allowCombo: false,
+                zeroRotate: false,
+                sevenSwap: false,
+                drawUntilPlayable: false,
+                afkMode: 'auto_draw',
+                initialHandSize: 7,
+              };
+              break;
+            case 'seru':
+            case 'chaos':
+              patch = {
+                allowStacking: true,
+                allowCombo: true,
+                zeroRotate: true,
+                sevenSwap: true,
+                drawUntilPlayable: true,
+                afkMode: 'auto_play',
+                initialHandSize: 7,
+              };
+              break;
+            case 'stack':
+              patch = { allowStacking: parseBool(cmd.value, cur.allowStacking) };
+              break;
+            case 'combo':
+              patch = { allowCombo: parseBool(cmd.value, cur.allowCombo) };
+              break;
+            case 'zero':
+            case '0':
+              patch = { zeroRotate: parseBool(cmd.value, cur.zeroRotate) };
+              break;
+            case 'seven':
+            case '7':
+              patch = { sevenSwap: parseBool(cmd.value, cur.sevenSwap) };
+              break;
+            case 'draw':
+            case 'tarik':
+              patch = { drawUntilPlayable: parseBool(cmd.value, cur.drawUntilPlayable) };
+              break;
+            case 'afk':
+              if (cmd.value === 'play' || cmd.value === 'auto_play') {
+                patch = { afkMode: 'auto_play' };
+              } else if (cmd.value === 'draw' || cmd.value === 'auto_draw') {
+                patch = { afkMode: 'auto_draw' };
+              } else {
+                patch = {
+                  afkMode: cur.afkMode === 'auto_play' ? 'auto_draw' : 'auto_play',
+                };
+              }
+              break;
+            case 'cards':
+            case 'kartu': {
+              const count = Number(cmd.value);
+              if (!Number.isInteger(count)) {
+                throw new UnoEngineError('INVALID_RULE_VALUE');
+              }
+              patch = { initialHandSize: count };
+              break;
+            }
+          }
+
+          if (!patch) {
+            await this.enqueueText(groupJid, formatRoomRulesMessage(existing));
+            return;
+          }
+
+          const updated = await this.store.withRoomLock(groupJid, (room) => {
+            const next = updateRoomRules(room, patch!);
+            this.store.setRoom(next);
+            return next;
+          });
+          await this.enqueueText(groupJid, formatRoomRulesMessage(updated));
+          return;
+        }
+
         case 'ai_empty': {
           await this.enqueueText(
             groupJid,
@@ -872,7 +1056,7 @@ export class UnoBotController {
           return null;
         }
 
-        if (this.afkMode === 'auto_play') {
+        if (getEffectiveRules(room).afkMode === 'auto_play') {
           const picked = pickAutoPlayCard(room, current);
           if (picked) {
             const playRes = playCard(
@@ -958,26 +1142,40 @@ export class UnoBotController {
       }
 
       const finalRoom = autoStackDraw ? autoStackDraw.room : playRes.room;
-      const actor = finalRoom.players.find((p) => p.jid === timedOutPlayerJid);
-      if (actor) {
-        await this.safeEnqueueDm(
-          actor.jid,
-          actor.name,
-          formatHandDmMessage(groupLabel, actor.hand),
-          groupJid,
-        );
-        if (actor.hand.length === 1) {
-          await this.enqueueText(groupJid, formatOneCardWarning(actor), [actor.jid]);
+      if (playRes.handsRotated) {
+        for (const p of finalRoom.players) {
+          await this.safeEnqueueDm(
+            p.jid,
+            p.name,
+            formatHandDmMessage(groupLabel, p.hand),
+            groupJid,
+          );
+          if (p.hand.length === 1) {
+            await this.enqueueText(groupJid, formatOneCardWarning(p), [p.jid]);
+          }
         }
-      }
+      } else {
+        const actor = finalRoom.players.find((p) => p.jid === timedOutPlayerJid);
+        if (actor) {
+          await this.safeEnqueueDm(
+            actor.jid,
+            actor.name,
+            formatHandDmMessage(groupLabel, actor.hand),
+            groupJid,
+          );
+          if (actor.hand.length === 1) {
+            await this.enqueueText(groupJid, formatOneCardWarning(actor), [actor.jid]);
+          }
+        }
 
-      if (playRes.penalizedPlayer) {
-        await this.safeEnqueueDm(
-          playRes.penalizedPlayer.jid,
-          playRes.penalizedPlayer.name,
-          formatHandDmMessage(groupLabel, playRes.penalizedPlayer.hand),
-          groupJid,
-        );
+        if (playRes.penalizedPlayer) {
+          await this.safeEnqueueDm(
+            playRes.penalizedPlayer.jid,
+            playRes.penalizedPlayer.name,
+            formatHandDmMessage(groupLabel, playRes.penalizedPlayer.hand),
+            groupJid,
+          );
+        }
       }
 
       if (autoStackDraw) {
@@ -998,9 +1196,12 @@ export class UnoBotController {
       }
 
       const topCard = finalRoom.discardPile[finalRoom.discardPile.length - 1];
+      const rotateNotice = playRes.handsRotated
+        ? '🔄 *KARTU 0!* Semua pemain bertukar kartu sesuai arah permainan! Cek DM untuk kartu barumu.\n'
+        : '';
       await this.enqueueText(
         groupJid,
-        `⏰ Waktu habis! Bot otomatis memainkan *${formatCardLabel(playRes.playedCard)}* untuk *@${actorName}*.\n\n${formatTurnMessage(finalRoom, topCard)}`,
+        `⏰ Waktu habis! Bot otomatis memainkan *${formatCardLabel(playRes.playedCard)}* untuk *@${actorName}*.\n${rotateNotice}\n${formatTurnMessage(finalRoom, topCard)}`,
         [timedOutPlayerJid, finalRoom.players[finalRoom.turnIndex].jid],
       );
       this.scheduleTurnWatchdog(groupJid, groupLabel);

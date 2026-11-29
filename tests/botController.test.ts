@@ -813,4 +813,145 @@ describe('UnoBotController End-to-End Flow (Milestone 4 DoD)', () => {
     expect(sentTexts.some((m) => m.text.includes('otomatis menarik 1 kartu'))).toBe(true);
     store.deleteRoom(groupJid);
   });
+
+  it('announces KARTU 0! and sends updated DM hands to all players when 0 is played', async () => {
+    const sentTexts: Array<{ jid: string; text: string }> = [];
+    const store = new RoomStore();
+    const controller = new UnoBotController({
+      transport: {
+        async sendText(jid, text) {
+          sentTexts.push({ jid, text });
+        },
+        async sendSticker() {},
+      },
+      queue: new OutgoingQueue({ minDelayMs: 0, maxDelayMs: 0, sleep: async () => {} }),
+      store,
+      rateLimiter: new IncomingRateLimiter(0),
+    });
+
+    const groupJid = 'zero-swap@g.us';
+    store.setRoom({
+      groupJid,
+      status: 'PLAYING',
+      hostJid: 'p1@s.whatsapp.net',
+      players: [
+        {
+          jid: 'p1@s.whatsapp.net',
+          name: 'Andi',
+          hand: [
+            { id: 'red_0', color: 'red', value: '0' },
+            { id: 'red_9_a', color: 'red', value: '9' },
+          ],
+          calledUno: false,
+        },
+        {
+          jid: 'p2@s.whatsapp.net',
+          name: 'Budi',
+          hand: [{ id: 'blue_1_a', color: 'blue', value: '1' }],
+          calledUno: false,
+        },
+        {
+          jid: 'p3@s.whatsapp.net',
+          name: 'Cici',
+          hand: [{ id: 'green_2_a', color: 'green', value: '2' }],
+          calledUno: false,
+        },
+      ],
+      turnIndex: 0,
+      direction: 1,
+      drawPile: [{ id: 'yellow_3_a', color: 'yellow', value: '3' }],
+      discardPile: [{ id: 'red_5_a', color: 'red', value: '5' }],
+      allowStacking: false,
+      pendingDrawStack: 0,
+      isProcessing: false,
+      updatedAt: Date.now(),
+    });
+
+    await controller.handleMessage({
+      chatJid: groupJid,
+      senderJid: 'p1@s.whatsapp.net',
+      senderName: 'Andi',
+      text: '.1',
+      isGroup: true,
+    });
+
+    expect(sentTexts.some((m) => m.jid === groupJid && m.text.includes('KARTU 0!'))).toBe(true);
+    expect(sentTexts.some((m) => m.jid === 'p1@s.whatsapp.net' && m.text.includes('Hijau 2'))).toBe(true);
+    expect(sentTexts.some((m) => m.jid === 'p2@s.whatsapp.net' && m.text.includes('Merah 9'))).toBe(true);
+    expect(sentTexts.some((m) => m.jid === 'p3@s.whatsapp.net' && m.text.includes('Biru 1'))).toBe(true);
+    store.deleteRoom(groupJid);
+  });
+
+  it('configures lobby rules via .rule and applies custom initialHandSize on .start', async () => {
+    const sentTexts: Array<{ jid: string; text: string }> = [];
+    const store = new RoomStore();
+    const controller = new UnoBotController({
+      transport: {
+        async sendText(jid, text) {
+          sentTexts.push({ jid, text });
+        },
+        async sendSticker() {},
+      },
+      queue: new OutgoingQueue({ minDelayMs: 0, maxDelayMs: 0, sleep: async () => {} }),
+      store,
+      rateLimiter: new IncomingRateLimiter(0),
+    });
+
+    const groupJid = 'lobby-rules@g.us';
+    await controller.handleMessage({
+      chatJid: groupJid,
+      senderJid: 'p1@s.whatsapp.net',
+      senderName: 'Andi',
+      text: '.uno',
+      isGroup: true,
+    });
+    await controller.handleMessage({
+      chatJid: groupJid,
+      senderJid: 'p2@s.whatsapp.net',
+      senderName: 'Budi',
+      text: '.join',
+      isGroup: true,
+    });
+
+    // Non-host, non-admin cannot edit rules
+    await controller.handleMessage({
+      chatJid: groupJid,
+      senderJid: 'p2@s.whatsapp.net',
+      senderName: 'Budi',
+      text: '.rule seru',
+      isGroup: true,
+      isGroupAdmin: false,
+    });
+    expect(sentTexts.some((m) => m.text.includes('Hanya Host meja atau Admin Grup'))).toBe(true);
+
+    // Host activates "seru" preset and sets 5 initial cards
+    await controller.handleMessage({
+      chatJid: groupJid,
+      senderJid: 'p1@s.whatsapp.net',
+      senderName: 'Andi',
+      text: '.rule seru',
+      isGroup: true,
+    });
+    await controller.handleMessage({
+      chatJid: groupJid,
+      senderJid: 'p1@s.whatsapp.net',
+      senderName: 'Andi',
+      text: '.rule cards 5',
+      isGroup: true,
+    });
+
+    await controller.handleMessage({
+      chatJid: groupJid,
+      senderJid: 'p1@s.whatsapp.net',
+      senderName: 'Andi',
+      text: '.start',
+      isGroup: true,
+    });
+
+    const started = store.getRoom(groupJid)!;
+    expect(started.players[0].hand).toHaveLength(5);
+    expect(started.rules?.sevenSwap).toBe(true);
+    expect(started.rules?.drawUntilPlayable).toBe(true);
+    store.deleteRoom(groupJid);
+  });
 });

@@ -106,6 +106,21 @@ describe('CommandParser & Security Specs (docs/10-SECURITY-ABUSE.md)', () => {
       indices: [1, 3],
       chosenColor: 'blue',
     });
+    expect(parseCommand('.rule')).toEqual({
+      type: 'rule',
+      action: undefined,
+      value: undefined,
+    });
+    expect(parseCommand('.aturan seru')).toEqual({
+      type: 'rule',
+      action: 'seru',
+      value: undefined,
+    });
+    expect(parseCommand('.rule cards 5')).toEqual({
+      type: 'rule',
+      action: 'cards',
+      value: '5',
+    });
   });
 
   it('enforces 1500ms per-user cooldown', () => {

@@ -13,6 +13,7 @@ import {
   sortHand,
   startGame,
   UnoEngineError,
+  updateRoomRules,
 } from '../src/engine/unoEngine.js';
 import type { Card, GameRoom, Player } from '../src/types/game.js';
 
@@ -409,5 +410,119 @@ describe('UNO Core Game Engine (docs/07-TEST-PLAN.md)', () => {
       { id: 'blue_2_a', color: 'blue', value: '2' },
     ]);
     expect(pickAutoPlayCard(room, noMatchPlayer)).toBeNull();
+  });
+
+  it('rotates all hands in direction of play when card 0 is played', () => {
+    const baseRoom = makePlayingRoom({
+      players: [
+        makePlayer('p0@s.whatsapp.net', 'P0', [
+          { id: 'red_0', color: 'red', value: '0' },
+          { id: 'red_9_a', color: 'red', value: '9' },
+        ]),
+        makePlayer('p1@s.whatsapp.net', 'P1', [{ id: 'blue_1_a', color: 'blue', value: '1' }]),
+        makePlayer('p2@s.whatsapp.net', 'P2', [{ id: 'green_2_a', color: 'green', value: '2' }]),
+      ],
+      discardPile: [{ id: 'red_5_a', color: 'red', value: '5' }],
+      direction: 1,
+      turnIndex: 0,
+    });
+
+    // Forward direction (+1): P0 -> P1 -> P2 -> P0
+    const fwd = playCard(baseRoom, 'p0@s.whatsapp.net', 'red_0');
+    expect(fwd.handsRotated).toBe(true);
+    expect(fwd.room.players[0].hand.map((c) => c.id)).toEqual(['green_2_a']);
+    expect(fwd.room.players[1].hand.map((c) => c.id)).toEqual(['red_9_a']);
+    expect(fwd.room.players[2].hand.map((c) => c.id)).toEqual(['blue_1_a']);
+
+    // Reverse direction (-1): P0 -> P2 -> P1 -> P0
+    const rev = playCard({ ...baseRoom, direction: -1 }, 'p0@s.whatsapp.net', 'red_0');
+    expect(rev.handsRotated).toBe(true);
+    expect(rev.room.players[0].hand.map((c) => c.id)).toEqual(['blue_1_a']);
+    expect(rev.room.players[2].hand.map((c) => c.id)).toEqual(['red_9_a']);
+    expect(rev.room.players[1].hand.map((c) => c.id)).toEqual(['green_2_a']);
+
+    // Playing 0 as last card still wins immediately without rotating
+    const winRoom = makePlayingRoom({
+      players: [
+        makePlayer('p0@s.whatsapp.net', 'P0', [{ id: 'red_0', color: 'red', value: '0' }]),
+        makePlayer('p1@s.whatsapp.net', 'P1', [{ id: 'blue_1_a', color: 'blue', value: '1' }]),
+      ],
+      discardPile: [{ id: 'red_5_a', color: 'red', value: '5' }],
+    });
+    const winRes = playCard(winRoom, 'p0@s.whatsapp.net', 'red_0');
+    expect(winRes.room.status).toBe('FINISHED');
+    expect(winRes.handsRotated).toBe(false);
+  });
+
+  it('supports RoomRules: sevenSwap, drawUntilPlayable, and custom initialHandSize', () => {
+    let lobby = createRoom('g1@g.us', 'p0@s.whatsapp.net', 'P0');
+    lobby = joinRoom(lobby, 'p1@s.whatsapp.net', 'P1');
+    lobby = updateRoomRules(lobby, {
+      initialHandSize: 5,
+      sevenSwap: true,
+      drawUntilPlayable: true,
+      allowCombo: false,
+    });
+    const started = startGame(lobby, () => 0.2);
+    expect(started.players[1].hand).toHaveLength(5);
+    expect(() =>
+      playComboCards(started, started.players[0].jid, [
+        started.players[0].hand[0].id,
+        started.players[0].hand[1].id,
+      ]),
+    ).toThrow('COMBO_DISABLED');
+
+    // sevenSwap swaps hand with opponent holding fewest cards
+    const sevenRoom = makePlayingRoom({
+      rules: {
+        allowStacking: false,
+        allowCombo: true,
+        zeroRotate: true,
+        sevenSwap: true,
+        drawUntilPlayable: false,
+        afkMode: 'auto_play',
+        initialHandSize: 7,
+      },
+      players: [
+        makePlayer('p0@s.whatsapp.net', 'P0', [
+          { id: 'red_7_a', color: 'red', value: '7' },
+          { id: 'red_9_a', color: 'red', value: '9' },
+          { id: 'red_8_a', color: 'red', value: '8' },
+        ]),
+        makePlayer('p1@s.whatsapp.net', 'P1', [
+          { id: 'blue_1_a', color: 'blue', value: '1' },
+          { id: 'blue_2_a', color: 'blue', value: '2' },
+        ]),
+        makePlayer('p2@s.whatsapp.net', 'P2', [{ id: 'green_3_a', color: 'green', value: '3' }]),
+      ],
+      discardPile: [{ id: 'red_5_a', color: 'red', value: '5' }],
+      turnIndex: 0,
+    });
+    const sevenRes = playCard(sevenRoom, 'p0@s.whatsapp.net', 'red_7_a');
+    expect(sevenRes.swappedWith?.jid).toBe('p2@s.whatsapp.net');
+    expect(sevenRes.room.players[0].hand.map((c) => c.id)).toEqual(['green_3_a']);
+    expect(sevenRes.room.players[2].hand.map((c) => c.id)).toEqual(['red_9_a', 'red_8_a']);
+
+    // drawUntilPlayable keeps drawing until a matching card is found
+    const drawRoom = makePlayingRoom({
+      rules: {
+        allowStacking: false,
+        allowCombo: true,
+        zeroRotate: true,
+        sevenSwap: false,
+        drawUntilPlayable: true,
+        afkMode: 'auto_play',
+        initialHandSize: 7,
+      },
+      drawPile: [
+        { id: 'red_2_a', color: 'red', value: '2' },
+        { id: 'blue_7_a', color: 'blue', value: '7' },
+        { id: 'green_8_a', color: 'green', value: '8' },
+      ],
+      discardPile: [{ id: 'red_5_a', color: 'red', value: '5' }],
+      turnIndex: 0,
+    });
+    const drawRes = drawCard(drawRoom, 'p0@s.whatsapp.net');
+    expect(drawRes.drawnCards.map((c) => c.id)).toEqual(['green_8_a', 'blue_7_a', 'red_2_a']);
   });
 });
