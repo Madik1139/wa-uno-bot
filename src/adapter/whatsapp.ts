@@ -1332,7 +1332,13 @@ export async function startWhatsAppBot(
   const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
   let activeSock: ReturnType<typeof makeWASocket> | null = null;
   const sentMessages = new Map<string, WAMessageContent>();
+  const dmJidMap = new Map<string, string>();
   const MAX_SENT_CACHE = 500;
+
+  function resolveTransportJid(jid: string): string {
+    if (jid.endsWith('@g.us')) return jid;
+    return dmJidMap.get(jid) ?? jid;
+  }
 
   function rememberSentMessage(sent: WAMessage | undefined): void {
     const id = sent?.key?.id;
@@ -1359,12 +1365,14 @@ export async function startWhatsAppBot(
     transport: {
       async sendText(jid, text, mentions) {
         if (!activeSock) throw new Error('WhatsApp socket not connected');
-        const sent = await activeSock.sendMessage(jid, { text, mentions });
+        const targetJid = resolveTransportJid(jid);
+        const sent = await activeSock.sendMessage(targetJid, { text, mentions });
         rememberSentMessage(sent);
       },
       async sendSticker(jid, webpBuffer) {
         if (!activeSock) throw new Error('WhatsApp socket not connected');
-        const sent = await activeSock.sendMessage(jid, { sticker: webpBuffer });
+        const targetJid = resolveTransportJid(jid);
+        const sent = await activeSock.sendMessage(targetJid, { sticker: webpBuffer });
         rememberSentMessage(sent);
       },
     },
@@ -1569,6 +1577,13 @@ export async function startWhatsAppBot(
           },
         );
         if (!senderJid) continue;
+
+        const nativeTransportJid = normalizePlayerJid({
+          remoteJid: isGroup ? msg.key.participant : msg.key.remoteJid,
+        });
+        if (nativeTransportJid && !nativeTransportJid.endsWith('@g.us')) {
+          dmJidMap.set(senderJid, nativeTransportJid);
+        }
 
         const senderName = msg.pushName || senderJid.split('@')[0];
         const mentionedJids =
