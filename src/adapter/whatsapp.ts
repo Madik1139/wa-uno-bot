@@ -1499,18 +1499,18 @@ export async function startWhatsAppBot(
         logger.info('WA-UNO Bot connected to WhatsApp');
       } else if (connection === 'close') {
         const statusCode = (lastDisconnect?.error as Boom | undefined)?.output?.statusCode;
-        if (
-          statusCode === DisconnectReason.loggedOut ||
-          statusCode === DisconnectReason.badSession
-        ) {
+        if (statusCode === DisconnectReason.loggedOut) {
           logger.error(
             { statusCode },
-            'Session logged out or bad session. Delete auth_info/ and re-link device.',
+            'Session logged out. Delete auth_info/ and re-link device.',
           );
           return;
         }
 
-        const delayMs = Math.min(2000 * 2 ** attempt, 8000);
+        const delayMs =
+          statusCode === DisconnectReason.badSession || statusCode === 405
+            ? Math.min(3000 * 2 ** attempt, 30000)
+            : Math.min(2000 * 2 ** attempt, 8000);
         logger.warn({ statusCode, delayMs }, 'Connection closed. Reconnecting...');
         setTimeout(() => {
           void connect(attempt + 1);
