@@ -1467,7 +1467,7 @@ export async function startWhatsAppBot(
   async function connect(attempt: number): Promise<void> {
     const { state, saveCreds } = await useMultiFileAuthState(authDir);
     const { version } = await fetchLatestBaileysVersion();
-    const baileysLogger = pino({ level: 'silent' });
+    const baileysLogger = pino({ level: process.env.BAILEYS_LOG_LEVEL || 'warn' });
 
     const sock = makeWASocket({
       version,
@@ -1577,13 +1577,22 @@ export async function startWhatsAppBot(
       const { jids: botJids, users: botUsers } = getBotIds();
 
       for (const msg of messages) {
-        if (!msg.message || msg.key.fromMe) continue;
+        if (msg.key.fromMe) continue;
         const chatJid = msg.key.remoteJid;
         if (!chatJid || chatJid === 'status@broadcast') continue;
 
-        const unwrapped = unwrapMessageContent(msg.message);
-        const text = extractMessageText(msg);
-        if (!text) continue;
+        const unwrapped = msg.message ? unwrapMessageContent(msg.message) : undefined;
+        const text = msg.message ? extractMessageText(msg) : '';
+        logger.info(
+          {
+            chatJid,
+            hasMessage: Boolean(msg.message),
+            hasText: Boolean(text),
+            stubType: msg.messageStubType,
+          },
+          'Incoming WA message',
+        );
+        if (!msg.message || !text) continue;
 
         const isGroup = chatJid.endsWith('@g.us');
         const senderJid = normalizePlayerJid(
