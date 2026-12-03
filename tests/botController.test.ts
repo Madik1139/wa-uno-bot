@@ -676,6 +676,17 @@ describe('UnoBotController End-to-End Flow (Milestone 4 DoD)', () => {
     });
     expect(sentTexts).toHaveLength(2);
     expect(sentTexts[1].text).toContain('Jawaban untuk Budi: cara main uno gimana?');
+
+    // .ai reset clears AI conversation history
+    await controller.handleMessage({
+      chatJid: 'g1@g.us',
+      senderJid: 'p2@s.whatsapp.net',
+      senderName: 'Budi',
+      text: '.ai reset',
+      isGroup: true,
+    });
+    expect(sentTexts).toHaveLength(3);
+    expect(sentTexts[2].text).toContain('Riwayat percakapan AI');
   });
 
   it('plays multi-card same-value combo via .1 2 in UnoBotController', async () => {

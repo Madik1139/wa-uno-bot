@@ -72,4 +72,57 @@ describe('GeminiAiClient', () => {
     });
     await expect(failClient.ask('halo', 'Andi')).rejects.toThrow('GEMINI_HTTP_429');
   });
+
+  it('retains short-term conversation context per sessionKey and supports clearHistory()', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: 'Ibu kota Jepang adalah Tokyo.' }] } }],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: 'Populasinya sekitar 14 juta jiwa.' }] } }],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: 'Topik baru dimulai.' }] } }],
+          }),
+          { status: 200 },
+        ),
+      );
+
+    const client = new GeminiAiClient({
+      apiKey: 'test-key',
+      fetchImpl: fetchMock,
+    });
+
+    await client.ask('apa ibu kota Jepang?', 'Andi', 'g1@g.us');
+    await client.ask('berapa populasinya?', 'Andi', 'g1@g.us');
+
+    const secondBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body)) as {
+      contents: Array<{ role: string; parts: Array<{ text: string }> }>;
+    };
+    expect(secondBody.contents).toHaveLength(3);
+    expect(secondBody.contents[0].parts[0].text).toContain('apa ibu kota Jepang?');
+    expect(secondBody.contents[1].role).toBe('model');
+    expect(secondBody.contents[1].parts[0].text).toContain('Tokyo');
+    expect(secondBody.contents[2].parts[0].text).toContain('berapa populasinya?');
+
+    client.clearHistory('g1@g.us');
+    await client.ask('halo lagi', 'Andi', 'g1@g.us');
+    const thirdBody = JSON.parse(String(fetchMock.mock.calls[2][1]?.body)) as {
+      contents: Array<{ role: string; parts: Array<{ text: string }> }>;
+    };
+    expect(thirdBody.contents).toHaveLength(1);
+  });
 });

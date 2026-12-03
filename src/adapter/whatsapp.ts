@@ -167,6 +167,17 @@ export class UnoBotController {
       );
       return;
     }
+
+    const normalizedPrompt = prompt.trim().toLowerCase();
+    if (normalizedPrompt === 'reset' || normalizedPrompt === 'clear') {
+      this.aiClient.clearHistory?.(replyJid);
+      await this.enqueueText(
+        replyJid,
+        '🧹 Riwayat percakapan AI untuk chat ini sudah dibersihkan.',
+      );
+      return;
+    }
+
     if (!this.aiRateLimiter.allow(senderJid)) {
       return;
     }
@@ -174,6 +185,7 @@ export class UnoBotController {
       const answer = await this.aiClient.ask(
         prompt.slice(0, MAX_AI_PROMPT_LENGTH),
         senderName,
+        replyJid,
       );
       await this.enqueueText(
         replyJid,
