@@ -22,6 +22,19 @@ function shutdown(): void {
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 process.on('unhandledRejection', (err) => {
+  const message = err instanceof Error ? err.message : String(err);
+  const stack = err instanceof Error ? err.stack ?? '' : '';
+  const isFatalNoiseError =
+    message.includes('Unsupported state or unable to authenticate data') ||
+    stack.includes('noise-handler');
+
+  if (isFatalNoiseError) {
+    console.error('Fatal Baileys Noise frame error — exiting so PM2 restarts cleanly:', err);
+    roomStore.clearAllRooms();
+    statsRepository.close();
+    process.exit(1);
+  }
+
   console.error('Unhandled promise rejection (kept alive):', err);
 });
 

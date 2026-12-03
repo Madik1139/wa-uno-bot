@@ -1331,6 +1331,7 @@ export async function startWhatsAppBot(
   mkdirSync(authDir, { recursive: true, mode: 0o700 });
   const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
   let activeSock: ReturnType<typeof makeWASocket> | null = null;
+  let reconnectTimer: NodeJS.Timeout | null = null;
   const sentMessages = new Map<string, WAMessageContent>();
   const dmJidMap = new Map<string, string>();
   const MAX_SENT_CACHE = 500;
@@ -1512,7 +1513,11 @@ export async function startWhatsAppBot(
             ? Math.min(3000 * 2 ** attempt, 30000)
             : Math.min(2000 * 2 ** attempt, 8000);
         logger.warn({ statusCode, delayMs }, 'Connection closed. Reconnecting...');
-        setTimeout(() => {
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+        }
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
           void connect(attempt + 1);
         }, delayMs);
       }
