@@ -114,6 +114,53 @@ describe('GeminiAiClient', () => {
     expect(failure.attempts).toHaveLength(2);
   });
 
+  it('retries overloaded (503) models once after a short delay', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('busy', { status: 503 }))
+      .mockResolvedValueOnce(new Response('gone', { status: 404 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Akhirnya!' }] } }] }),
+          { status: 200 },
+        ),
+      );
+    const client = new GeminiAiClient({
+      apiKey: 'test-key',
+      model: 'm1',
+      fallbackModels: ['m-old'],
+      fetchImpl: fetchMock,
+      overloadRetryDelayMs: 0,
+    });
+
+    await expect(client.ask('halo', 'Andi')).resolves.toBe('Akhirnya!');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(String(fetchMock.mock.calls[2][0])).toContain('/models/m1:generateContent');
+  });
+
+  it('skips models that returned 404 on subsequent requests', async () => {
+    const ok = () =>
+      new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }), {
+        status: 200,
+      });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('gone', { status: 404 }))
+      .mockResolvedValueOnce(ok())
+      .mockResolvedValueOnce(ok());
+    const client = new GeminiAiClient({
+      apiKey: 'test-key',
+      model: 'm-old',
+      fallbackModels: ['m2'],
+      fetchImpl: fetchMock,
+    });
+
+    await client.ask('halo', 'Andi');
+    await client.ask('halo lagi', 'Andi');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(String(fetchMock.mock.calls[2][0])).toContain('/models/m2:generateContent');
+  });
+
   it('does not fall back on non-retryable errors such as 400', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
@@ -234,18 +281,19 @@ describe('GeminiAiClient', () => {
   it('uses valid free-tier DEFAULT_FALLBACK_MODELS and supports GEMINI_FALLBACK_MODELS env', async () => {
     delete process.env.GEMINI_FALLBACK_MODELS;
     expect(DEFAULT_FALLBACK_MODELS).toEqual([
+      'gemini-3.5-flash-lite',
       'gemini-3.1-flash-lite',
-      'gemini-2.5-flash-lite',
-      'gemini-2.5-flash',
+      'gemini-flash-latest',
     ]);
     expect(DEFAULT_FALLBACK_MODELS).not.toContain('gemini-2.0-flash-lite');
+    expect(DEFAULT_FALLBACK_MODELS).not.toContain('gemini-2.5-flash');
 
     const defaultClient = new GeminiAiClient({ apiKey: 'test-key' });
     expect(defaultClient.getModels()).toEqual([
       'gemini-flash-lite-latest',
+      'gemini-3.5-flash-lite',
       'gemini-3.1-flash-lite',
-      'gemini-2.5-flash-lite',
-      'gemini-2.5-flash',
+      'gemini-flash-latest',
     ]);
 
     expect(parseFallbackModels('  model-a , , model-b  ')).toEqual(['model-a', 'model-b']);

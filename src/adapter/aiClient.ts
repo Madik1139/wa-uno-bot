@@ -34,6 +34,8 @@ export interface GeminiAiClientOptions {
   maxTurns?: number;
   historyTtlMs?: number;
   maxSessions?: number;
+  /** Delay before retrying models that answered 503/500 (high demand). 0 disables the wait. */
+  overloadRetryDelayMs?: number;
 }
 
 interface ChatTurn {
@@ -48,12 +50,15 @@ interface ChatSession {
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-flash-lite-latest';
 export const DEFAULT_FALLBACK_MODELS = [
+  'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-flash',
+  'gemini-flash-latest',
 ] as const;
 
 const RETRYABLE_STATUSES = new Set([404, 429, 500, 503]);
+/** Statuses that indicate a temporary overload worth one more delayed attempt. */
+const OVERLOAD_STATUSES = new Set([500, 503]);
+const DEFAULT_OVERLOAD_RETRY_DELAY_MS = 1500;
 
 /**
  * HTTP error from the Gemini REST API that keeps the model name and a short
@@ -194,6 +199,9 @@ export class GeminiAiClient implements AiResponder {
   private readonly historyTtlMs: number;
   private readonly maxSessions: number;
   private readonly sessions = new Map<string, ChatSession>();
+  private readonly overloadRetryDelayMs: number;
+  /** Models that returned 404 (deprecated/unavailable) and are skipped afterwards. */
+  private readonly unavailableModels = new Set<string>();
 
   constructor(options: GeminiAiClientOptions) {
     if (!options.apiKey.trim()) {
@@ -211,6 +219,7 @@ export class GeminiAiClient implements AiResponder {
     this.maxTurns = options.maxTurns ?? DEFAULT_MAX_TURNS;
     this.historyTtlMs = options.historyTtlMs ?? DEFAULT_HISTORY_TTL_MS;
     this.maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS;
+    this.overloadRetryDelayMs = options.overloadRetryDelayMs ?? DEFAULT_OVERLOAD_RETRY_DELAY_MS;
   }
 
   getModels(): readonly string[] {
@@ -312,7 +321,10 @@ export class GeminiAiClient implements AiResponder {
     },
   ): Promise<string> {
     const attempts: GeminiAttempt[] = [];
-    for (const model of this.models) {
+    const available = this.models.filter((m) => !this.unavailableModels.has(m));
+    const candidates = available.length > 0 ? available : this.models;
+
+    const tryModel = async (model: string): Promise<string | undefined> => {
       try {
         return await this.requestModel(model, contents, config);
       } catch (err) {
@@ -325,12 +337,35 @@ export class GeminiAiClient implements AiResponder {
         if (!isRetryable) {
           throw err;
         }
+        if (status === 404) {
+          this.unavailableModels.add(model);
+        }
         attempts.push({
           model,
           error: msg,
           status,
           detail: err instanceof GeminiHttpError ? err.detail : undefined,
         });
+        return undefined;
+      }
+    };
+
+    for (const model of candidates) {
+      const text = await tryModel(model);
+      if (text !== undefined) return text;
+    }
+
+    // Overload (503/500) is usually a short spike: wait briefly and retry those models once.
+    const overloaded = attempts
+      .filter((a) => a.status !== undefined && OVERLOAD_STATUSES.has(a.status))
+      .map((a) => a.model);
+    if (overloaded.length > 0) {
+      if (this.overloadRetryDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, this.overloadRetryDelayMs));
+      }
+      for (const model of overloaded) {
+        const text = await tryModel(model);
+        if (text !== undefined) return text;
       }
     }
     // Prefer reporting a meaningful failure (rate limit / overload) over a plain 404.
