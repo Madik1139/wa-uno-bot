@@ -48,10 +48,67 @@ interface ChatSession {
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-flash-lite-latest';
 export const DEFAULT_FALLBACK_MODELS = [
+  'gemini-3.1-flash-lite',
   'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
-  'gemini-2.0-flash-lite',
 ] as const;
+
+const RETRYABLE_STATUSES = new Set([404, 429, 500, 503]);
+
+/**
+ * HTTP error from the Gemini REST API that keeps the model name and a short
+ * API error detail so logs show exactly which model failed and why.
+ */
+export class GeminiHttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly model: string,
+    readonly detail: string,
+  ) {
+    super(`GEMINI_HTTP_${status}`);
+    this.name = 'GeminiHttpError';
+  }
+}
+
+export interface GeminiAttempt {
+  model: string;
+  error: string;
+  status?: number;
+  detail?: string;
+}
+
+/**
+ * Thrown when every configured model failed. The message keeps the most relevant
+ * status (rate limit/overload is preferred over 404) while `attempts` lists all models.
+ */
+export class GeminiAllModelsFailedError extends Error {
+  constructor(
+    message: string,
+    readonly attempts: GeminiAttempt[],
+  ) {
+    super(
+      `${message} (${attempts
+        .map((a) => `${a.model}=${a.status ?? a.error}${a.detail ? `: ${a.detail}` : ''}`)
+        .join('; ')})`,
+    );
+    this.name = 'GeminiAllModelsFailedError';
+  }
+}
+
+async function readErrorDetail(response: Response): Promise<string> {
+  try {
+    const raw = await response.text();
+    try {
+      const parsed = JSON.parse(raw) as { error?: { message?: string } };
+      if (parsed.error?.message) return parsed.error.message.slice(0, 200);
+    } catch {
+      // not JSON
+    }
+    return raw.slice(0, 200);
+  } catch {
+    return '';
+  }
+}
 
 /**
  * Parses comma-separated Gemini fallback model names from environment configuration.
@@ -229,7 +286,7 @@ export class GeminiAiClient implements AiResponder {
     });
 
     if (!response.ok) {
-      throw new Error(`GEMINI_HTTP_${response.status}`);
+      throw new GeminiHttpError(response.status, model, await readErrorDetail(response));
     }
 
     const data = (await response.json()) as GeminiResponse;
@@ -254,23 +311,35 @@ export class GeminiAiClient implements AiResponder {
       temperature?: number;
     },
   ): Promise<string> {
-    let lastError: unknown;
+    const attempts: GeminiAttempt[] = [];
     for (const model of this.models) {
       try {
         return await this.requestModel(model, contents, config);
       } catch (err) {
-        lastError = err;
-        const msg = err instanceof Error ? err.message : '';
+        const msg = err instanceof Error ? err.message : String(err);
+        const status = err instanceof GeminiHttpError ? err.status : undefined;
         const isRetryable =
-          msg === 'GEMINI_HTTP_404' ||
-          msg === 'GEMINI_HTTP_429' ||
-          msg === 'GEMINI_HTTP_503';
+          (status !== undefined && RETRYABLE_STATUSES.has(status)) ||
+          msg === 'GEMINI_EMPTY_RESPONSE' ||
+          (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError'));
         if (!isRetryable) {
           throw err;
         }
+        attempts.push({
+          model,
+          error: msg,
+          status,
+          detail: err instanceof GeminiHttpError ? err.detail : undefined,
+        });
       }
     }
-    throw lastError instanceof Error ? lastError : new Error('GEMINI_FAILED');
+    // Prefer reporting a meaningful failure (rate limit / overload) over a plain 404.
+    const preferred =
+      attempts.find((a) => a.status === 429) ??
+      attempts.find((a) => a.status === 503 || a.status === 500) ??
+      attempts.find((a) => a.status !== 404) ??
+      attempts[attempts.length - 1];
+    throw new GeminiAllModelsFailedError(preferred?.error ?? 'GEMINI_FAILED', attempts);
   }
 
   async ask(

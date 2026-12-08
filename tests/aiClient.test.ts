@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_FALLBACK_MODELS,
   GeminiAiClient,
+  GeminiAllModelsFailedError,
+  GeminiHttpError,
   parseFallbackModels,
 } from '../src/adapter/aiClient.js';
 
@@ -84,6 +86,46 @@ describe('GeminiAiClient', () => {
       fetchImpl: alwaysFail,
     });
     await expect(failClient.ask('halo', 'Andi')).rejects.toThrow('GEMINI_HTTP_429');
+  });
+
+  it('reports rate-limit status and per-model details instead of a trailing 404', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { message: 'Quota exceeded' } }), { status: 429 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { message: 'model not found' } }), { status: 404 }),
+      );
+
+    const client = new GeminiAiClient({
+      apiKey: 'test-key',
+      model: 'm1',
+      fallbackModels: ['m-old'],
+      fetchImpl: fetchMock,
+    });
+
+    const err = await client.ask('halo', 'Andi').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GeminiAllModelsFailedError);
+    const failure = err as GeminiAllModelsFailedError;
+    expect(failure.message).toMatch(/^GEMINI_HTTP_429/);
+    expect(failure.message).toContain('m1=429: Quota exceeded');
+    expect(failure.message).toContain('m-old=404: model not found');
+    expect(failure.attempts).toHaveLength(2);
+  });
+
+  it('does not fall back on non-retryable errors such as 400', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response('bad', { status: 400 }));
+    const client = new GeminiAiClient({
+      apiKey: 'test-key',
+      model: 'm1',
+      fallbackModels: ['m2'],
+      fetchImpl: fetchMock,
+    });
+    await expect(client.ask('halo', 'Andi')).rejects.toBeInstanceOf(GeminiHttpError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('retains short-term conversation context per sessionKey and supports clearHistory()', async () => {
@@ -190,20 +232,20 @@ describe('GeminiAiClient', () => {
   });
 
   it('uses valid free-tier DEFAULT_FALLBACK_MODELS and supports GEMINI_FALLBACK_MODELS env', async () => {
+    delete process.env.GEMINI_FALLBACK_MODELS;
     expect(DEFAULT_FALLBACK_MODELS).toEqual([
+      'gemini-3.1-flash-lite',
       'gemini-2.5-flash-lite',
       'gemini-2.5-flash',
-      'gemini-2.0-flash-lite',
     ]);
-    expect(DEFAULT_FALLBACK_MODELS).not.toContain('gemini-3.5-flash-lite');
-    expect(DEFAULT_FALLBACK_MODELS).not.toContain('gemini-3.8-flash');
+    expect(DEFAULT_FALLBACK_MODELS).not.toContain('gemini-2.0-flash-lite');
 
     const defaultClient = new GeminiAiClient({ apiKey: 'test-key' });
     expect(defaultClient.getModels()).toEqual([
       'gemini-flash-lite-latest',
+      'gemini-3.1-flash-lite',
       'gemini-2.5-flash-lite',
       'gemini-2.5-flash',
-      'gemini-2.0-flash-lite',
     ]);
 
     expect(parseFallbackModels('  model-a , , model-b  ')).toEqual(['model-a', 'model-b']);
