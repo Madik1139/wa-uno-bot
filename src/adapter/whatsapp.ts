@@ -86,6 +86,7 @@ export interface UnoBotControllerOptions {
   allowStacking?: boolean;
   afkMode?: 'auto_play' | 'auto_draw';
   stats?: StatsRepository;
+  onError?: (context: string, err: unknown) => void;
 }
 
 const DEFAULT_AI_COOLDOWN_MS = 8000;
@@ -103,6 +104,7 @@ export class UnoBotController {
   private readonly allowStacking: boolean;
   private readonly afkMode: 'auto_play' | 'auto_draw';
   private readonly stats?: StatsRepository;
+  private readonly onError?: (context: string, err: unknown) => void;
   private readonly savedGroupRules = new Map<string, Partial<RoomRules>>();
 
   constructor(options: UnoBotControllerOptions) {
@@ -121,6 +123,7 @@ export class UnoBotController {
       options.afkMode ??
       (process.env.AFK_MODE === 'auto_draw' ? 'auto_draw' : 'auto_play');
     this.stats = options.stats;
+    this.onError = options.onError;
   }
 
   private enqueueText(jid: string, text: string, mentions?: string[]): Promise<void> {
@@ -192,7 +195,8 @@ export class UnoBotController {
         `🤖 ${answer}`,
         mentionSender ? [senderJid] : undefined,
       );
-    } catch {
+    } catch (err) {
+      this.onError?.('ai.ask', err);
       await this.enqueueText(
         replyJid,
         '⚠️ Maaf, AI sedang sibuk atau kuota tercapai. Coba lagi beberapa saat.',
@@ -1375,6 +1379,9 @@ export async function startWhatsAppBot(
   const controller = new UnoBotController({
     stats,
     aiClient,
+    onError(context, err) {
+      logger.error({ err, context }, 'UnoBotController error');
+    },
     transport: {
       async sendText(jid, text, mentions) {
         if (!activeSock) throw new Error('WhatsApp socket not connected');
@@ -1478,13 +1485,28 @@ export async function startWhatsAppBot(
       logger: baileysLogger,
       printQRInTerminal: false,
       syncFullHistory: false,
+      fireInitQueries: false,
       shouldSyncHistoryMessage: () => false,
+      shouldIgnoreJid: (jid) =>
+        Boolean(jid) &&
+        (jid === 'status@broadcast' || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')),
       markOnlineOnConnect: false,
       msgRetryCounterCache,
       cachedGroupMetadata: async (jid) => (await getCachedGroupEntry(sock, jid))?.meta,
       getMessage: async (key) => (key.id ? sentMessages.get(key.id) : undefined),
     });
     activeSock = sock;
+    let bufferFlushTimer: NodeJS.Timeout | null = null;
+
+    // Auto-ACK top-level <status> stanzas that Baileys v6.7.x does not handle natively,
+    // preventing the 50-minute WhatsApp stream:error (status 500) disconnect loop.
+    sock.ws.on('CB:status', async (node) => {
+      try {
+        await sock.sendMessageAck(node);
+      } catch (err) {
+        logger.warn({ err, id: node?.attrs?.id }, 'Failed to ack CB:status stanza');
+      }
+    });
 
     sock.ev.on('creds.update', saveCreds);
 
@@ -1501,6 +1523,7 @@ export async function startWhatsAppBot(
     }
 
     sock.ev.on('connection.update', (update) => {
+      if (activeSock !== sock) return;
       const { connection, lastDisconnect, qr } = update;
 
       if (qr && !pairingPhone) {
@@ -1510,7 +1533,22 @@ export async function startWhatsAppBot(
       if (connection === 'open') {
         attempt = 0;
         logger.info('WA-UNO Bot connected to WhatsApp');
+        if (bufferFlushTimer) {
+          clearTimeout(bufferFlushTimer);
+        }
+        // Guard against Baileys 6.7.x createBufferedFunction leaving ev buffered after offline decrypts.
+        bufferFlushTimer = setTimeout(() => {
+          bufferFlushTimer = null;
+          if (activeSock === sock && sock.ev.isBuffering()) {
+            logger.warn('Flushing lingering Baileys event buffer after connect');
+            sock.ev.flush();
+          }
+        }, 5000);
       } else if (connection === 'close') {
+        if (bufferFlushTimer) {
+          clearTimeout(bufferFlushTimer);
+          bufferFlushTimer = null;
+        }
         const statusCode = (lastDisconnect?.error as Boom | undefined)?.output?.statusCode;
         if (statusCode === DisconnectReason.loggedOut) {
           logger.error(
