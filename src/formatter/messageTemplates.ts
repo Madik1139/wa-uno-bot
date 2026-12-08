@@ -217,7 +217,7 @@ export function formatErrorMessage(code: string): string {
 export function formatPlayerRankMessage(
   rank: PlayerRankInfo | null,
   fallbackName: string,
-  gameLabel = 'UNO',
+  gameLabel = 'GLOBAL (SEMUA GAME)',
 ): string {
   if (!rank) {
     return `📊 *${fallbackName}* belum pernah menyelesaikan pertandingan ${gameLabel}.`;
@@ -236,7 +236,7 @@ export function formatPlayerRankMessage(
 
 export function formatLeaderboardMessage(
   entries: PlayerRankInfo[],
-  gameLabel = 'UNO',
+  gameLabel = 'GLOBAL (SEMUA GAME)',
 ): string {
   if (entries.length === 0) {
     return `🏆 *LEADERBOARD ${gameLabel.toUpperCase()}*\nBelum ada data pertandingan yang tercatat.`;
@@ -247,6 +247,28 @@ export function formatLeaderboardMessage(
     return `${medal} *${entry.pushName}* — ${entry.totalWins} menang (${entry.totalPoints} poin)`;
   });
   return [`🏆 *LEADERBOARD ${gameLabel.toUpperCase()} (TOP 10)*`, '', ...lines].join('\n');
+}
+
+export function formatUnoHelpMessage(prefix = process.env.BOT_PREFIX || '.'): string {
+  return [
+    '🎴 *Panduan UNO (Grup, 2–10 Pemain)*',
+    '',
+    '📌 *Lobi & Aturan*',
+    `• *${prefix}uno* — Buka meja UNO`,
+    `• *${prefix}join* (${prefix}j) — Gabung meja`,
+    `• *${prefix}addbot* [1-3] / *${prefix}delbot* — Tambah/hapus Bot AI`,
+    `• *${prefix}rule* — Lihat/atur aturan (contoh: \`${prefix}rule standar\`, \`${prefix}rule seru\`, \`${prefix}rule cards 5\`)`,
+    `• *${prefix}start* — Mulai permainan`,
+    '',
+    '🃏 *Cara Bermain*',
+    `• Main kartu: *${prefix}1*, *${prefix}2 4* (combo angka sama), *${prefix}kuning 8*, *${prefix}wild biru*`,
+    `• *${prefix}draw* (${prefix}d) — Tarik kartu`,
+    `• *${prefix}uno!* (${prefix}u) — Teriak UNO saat sisa 1 kartu`,
+    `• *${prefix}catch* (${prefix}c) — Tangkap pemain yang lupa teriak UNO!`,
+    `• *${prefix}hand* (${prefix}h) — Kirim ulang kartu ke DM`,
+    `• *${prefix}hint* (${prefix}saran) — Saran langkah (kirim lewat DM)`,
+    `• *${prefix}leave* / *${prefix}stop* — Keluar atau hentikan game`,
+  ].join('\n');
 }
 
 export function formatHelpMessage(prefix = process.env.BOT_PREFIX || '.'): string {
@@ -260,25 +282,21 @@ export function formatHelpMessage(prefix = process.env.BOT_PREFIX || '.'): strin
     `4. *${prefix}kuis* [topik] — Kuis Trivia AI (Grup & DM)`,
     `5. *${prefix}tebakkata* / *${prefix}tk* — 20 Pertanyaan AI (Grup & DM)`,
     `6. *${prefix}undercover* / *${prefix}uc* — Undercover / Mr. White (Grup, min 3)`,
-    `_Detail tiap game: *${prefix}help <nama_game>* (contoh: *${prefix}help uno*)_`,
+    `_Detail tiap game: *${prefix}help <nama_game>* (contoh: *${prefix}help uno*, *${prefix}help domino*)_`,
     '',
-    '📌 *Perintah Lobi & Game Grup*',
+    '📌 *Perintah Lobi & Game*',
     `• *${prefix}join* (${prefix}j) — Gabung meja / lobi`,
     `• *${prefix}addbot* [jumlah] / *${prefix}delbot* — Tambah atau hapus Bot AI`,
+    `• *${prefix}rule* [game] — Atur aturan permainan`,
     `• *${prefix}start* — Mulai permainan`,
     `• *${prefix}leave* — Keluar lobi / menyerah`,
     `• *${prefix}stop* — Hentikan game (Host / Admin)`,
     '',
-    '🃏 *Ringkasan Cepat UNO*',
-    `• *${prefix}rule* [game] — Atur aturan meja (contoh: ${prefix}rule seru)`,
-    `• Main kartu: *${prefix}1*, *${prefix}2 4* (combo), *${prefix}kuning 8*, *${prefix}wild biru*`,
-    `• Aksi lain: *${prefix}draw* (${prefix}d), *${prefix}uno!* (${prefix}u), *${prefix}catch* (${prefix}c)`,
-    '',
     '📊 *Info, Statistik & AI*',
-    `• *${prefix}hand* (${prefix}h) — Kirim ulang kartu ke DM`,
+    `• *${prefix}hand* (${prefix}h) — Kirim ulang kartu/batu ke DM`,
     `• *${prefix}hint* (${prefix}saran) — Saran langkah (UNO DM / Tebak Kata)`,
-    `• *${prefix}rank* [game] — Peringkat pribadi`,
-    `• *${prefix}leaderboard* (${prefix}lb) [game|all] — Top 10 pemain`,
+    `• *${prefix}rank* [game] — Peringkat global (default) atau per game`,
+    `• *${prefix}leaderboard* (${prefix}lb) [game] — Top 10 global (default) atau per game`,
     `• *${prefix}ai* <tanya> (${prefix}tanya) — Tanya AI, atau *reply langsung* chat bot`,
     `  _(ketik ${prefix}ai reset untuk reset memori)_`,
     `• *${prefix}help* [game] / *${prefix}menu* — Panduan utama atau per game`,

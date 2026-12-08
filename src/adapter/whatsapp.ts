@@ -246,32 +246,41 @@ export class UnoBotController {
     senderName: string,
     target?: string,
   ): string {
-    if (target && target.toLowerCase() !== 'uno') {
-      const mod = this.gameRegistry.getModuleByAlias(target);
-      if (mod) {
-        const rank = this.stats?.getMinigamePlayerRank(senderJid, mod.id) ?? null;
-        return formatPlayerRankMessage(rank, senderName, mod.displayName);
-      }
+    const prefix = process.env.BOT_PREFIX || '.';
+    const normalized = target?.trim().toLowerCase();
+    if (!normalized || normalized === 'all' || normalized === 'global' || normalized === 'semua') {
+      const rank = this.stats?.getCombinedPlayerRank(senderJid) ?? null;
+      return formatPlayerRankMessage(rank, senderName, 'GLOBAL (SEMUA GAME)');
     }
-    const rank = this.stats?.getPlayerRank(senderJid) ?? null;
-    return formatPlayerRankMessage(rank, senderName, 'UNO');
+    if (normalized === 'uno') {
+      const rank = this.stats?.getPlayerRank(senderJid) ?? null;
+      return formatPlayerRankMessage(rank, senderName, 'UNO');
+    }
+    const mod = this.gameRegistry.getModuleByAlias(normalized);
+    if (mod) {
+      const rank = this.stats?.getMinigamePlayerRank(senderJid, mod.id) ?? null;
+      return formatPlayerRankMessage(rank, senderName, mod.displayName);
+    }
+    return `❓ Game *${target}* tidak ditemukan. Gunakan \`${prefix}rank\` untuk semua game, atau \`${prefix}rank uno|domino|cangkulan|kuis|tebakkata|undercover\`.`;
   }
 
   private resolveLeaderboardMessage(target?: string): string {
+    const prefix = process.env.BOT_PREFIX || '.';
     const normalized = target?.trim().toLowerCase();
-    if (normalized === 'all' || normalized === 'global' || normalized === 'semua') {
+    if (!normalized || normalized === 'all' || normalized === 'global' || normalized === 'semua') {
       const entries = this.stats?.getCombinedLeaderboard(10) ?? [];
       return formatLeaderboardMessage(entries, 'GLOBAL (SEMUA GAME)');
     }
-    if (normalized && normalized !== 'uno') {
-      const mod = this.gameRegistry.getModuleByAlias(normalized);
-      if (mod) {
-        const entries = this.stats?.getMinigameLeaderboard(mod.id, 10) ?? [];
-        return formatLeaderboardMessage(entries, mod.displayName);
-      }
+    if (normalized === 'uno') {
+      const entries = this.stats?.getLeaderboard(10) ?? [];
+      return formatLeaderboardMessage(entries, 'UNO');
     }
-    const entries = this.stats?.getLeaderboard(10) ?? [];
-    return formatLeaderboardMessage(entries, 'UNO');
+    const mod = this.gameRegistry.getModuleByAlias(normalized);
+    if (mod) {
+      const entries = this.stats?.getMinigameLeaderboard(mod.id, 10) ?? [];
+      return formatLeaderboardMessage(entries, mod.displayName);
+    }
+    return `❓ Game *${target}* tidak ditemukan. Gunakan \`${prefix}lb\` untuk semua game, atau \`${prefix}lb uno|domino|cangkulan|kuis|tebakkata|undercover\`.`;
   }
 
   private isBotOrGamePrompt(prompt: string): boolean {
@@ -313,7 +322,7 @@ export class UnoBotController {
         `4) Undercover / Mr. White (Grup, min 3 pemain): ${p}undercover/${p}uc [tema], ${p}join, ${p}addbot, ${p}start (1 DM kata rahasia), ${p}clue <teks>, ${p}vote <nomor>, ${p}tebak <kata> (khusus Mr. White), ${p}kata (DM), ${p}stop.`,
         `5) Domino / Gaple (Grup, 2-4 pemain): ${p}domino/${p}gaple, ${p}join, ${p}addbot [1-3], ${p}start (7 batu via DM), ${p}1/${p}1 kiri/${p}1 kanan/${p}3-5 (buang batu), ${p}pass/${p}draw, ${p}hand, ${p}meja, ${p}stop.`,
         `6) Remi Cangkulan (Grup, 2-6 pemain): ${p}cangkulan/${p}remi [5-7], ${p}join, ${p}addbot [1-5], ${p}start (kartu via DM), ${p}1/${p}as sekop (ikut kembang, kartu tertinggi tentukan kembang berikutnya), ${p}cangkul/${p}d, ${p}hand, ${p}meja, ${p}stop.`,
-        `Umum: ${p}help [uno|domino|cangkulan|kuis|tebakkata|undercover], ${p}rule [game] (atur aturan tiap game), ${p}rank [game], ${p}lb [game|all], ${p}ai <tanya> (${p}ai reset).`,
+        `Umum: ${p}help [uno|domino|cangkulan|kuis|tebakkata|undercover], ${p}rule [game] (atur aturan tiap game), ${p}rank [game] (default semua game), ${p}lb [game] (default semua game), ${p}ai <tanya> (${p}ai reset).`,
         `Lokasi chat: ${isGroup ? 'GRUP' : 'DM PRIBADI'}`,
       );
 
@@ -649,9 +658,48 @@ export class UnoBotController {
           return;
         }
       }
+      await this.enqueueText(
+        ctx.chatJid,
+        [
+          '⚙️ *ATURAN PERMAINAN*',
+          'Belum ada game aktif di chat ini.',
+          `Untuk melihat atau mengatur aturan per game, ketik \`${prefix}rule <game>\`:`,
+          `• \`${prefix}rule uno\` (saat lobi UNO aktif)`,
+          `• \`${prefix}rule domino\` | \`${prefix}rule cangkulan\``,
+          `• \`${prefix}rule kuis\` | \`${prefix}rule tebakkata\` | \`${prefix}rule undercover\``,
+        ].join('\n'),
+      );
+      return;
     }
 
-    // Fallback to UNO module for orphan UNO commands (e.g. .join/.draw when no room is open yet)
+    // Shared multi-game commands when no game session is active in this chat
+    if (
+      cmd.type === 'join' ||
+      cmd.type === 'addbot' ||
+      cmd.type === 'delbot' ||
+      cmd.type === 'leave' ||
+      cmd.type === 'start' ||
+      cmd.type === 'stop' ||
+      cmd.type === 'draw' ||
+      cmd.type === 'hand' ||
+      cmd.type === 'play_index'
+    ) {
+      await this.enqueueText(
+        ctx.chatJid,
+        `ℹ️ Belum ada permainan aktif di chat ini. Mulai game dulu dengan \`${prefix}uno\`, \`${prefix}domino\`, \`${prefix}cangkulan\`, \`${prefix}undercover\`, \`${prefix}kuis\`, atau \`${prefix}tebakkata\`.`,
+      );
+      return;
+    }
+
+    if (cmd.type === 'hint' && ctx.isGroup) {
+      await this.enqueueText(
+        ctx.chatJid,
+        `ℹ️ Tidak ada permainan aktif di grup ini. Untuk saran langkah UNO gunakan \`${prefix}hint\` lewat *DM pribadi* saat bermain, atau mulai Tebak Kata dengan \`${prefix}tebakkata\`.`,
+      );
+      return;
+    }
+
+    // Fallback to UNO module for explicitly UNO-only commands (e.g. .uno!, .catch, .wild)
     await this.unoController.handleMessage(ctx);
   }
 

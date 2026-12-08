@@ -23,11 +23,11 @@ import {
   formatCardLabel,
   formatErrorMessage,
   formatHandDmMessage,
-  formatHelpMessage,
   formatLobbyMessage,
   formatOneCardWarning,
   formatRoomRulesMessage,
   formatTurnMessage,
+  formatUnoHelpMessage,
   formatWinnerMessage,
 } from './templates.js';
 import type { ActiveColor, Card, GameRoom, Player, RoomRules } from './types.js';
@@ -226,7 +226,7 @@ export class UnoGameController implements GameModule {
   }
 
   getHelpText(prefix: string): string {
-    return formatHelpMessage(prefix);
+    return formatUnoHelpMessage(prefix);
   }
 
   getAiContextSummary(

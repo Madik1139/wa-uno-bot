@@ -8,6 +8,7 @@ import {
   formatLobbyMessage,
   formatOneCardWarning,
   formatTurnMessage,
+  formatUnoHelpMessage,
   formatWinnerMessage,
 } from '../src/formatter/messageTemplates.js';
 import type { Card, Player } from '../src/types/game.js';
@@ -64,9 +65,12 @@ describe('Message Templates (docs/06-UX-MESSAGE-TEMPLATES.md)', () => {
     expect(helpMsg).toContain('.uno');
     expect(helpMsg).toContain('.domino');
     expect(helpMsg).toContain('.cangkulan');
-    expect(helpMsg).toContain('.kuning 8');
     expect(helpMsg).toContain('.hint');
     expect(helpMsg).toContain('.saran');
     expect(helpMsg).toContain('.leaderboard');
+
+    const unoHelpMsg = formatUnoHelpMessage('.');
+    expect(unoHelpMsg).toContain('Panduan UNO');
+    expect(unoHelpMsg).toContain('.kuning 8');
   });
 });

@@ -450,6 +450,47 @@ export class StatsRepository {
     }));
   }
 
+  /**
+   * Returns a single player's combined stats and global rank across UNO and all minigames.
+   */
+  getCombinedPlayerRank(playerJid: string): PlayerRankInfo | null {
+    const row = this.db
+      .prepare(
+        `
+        SELECT
+          ranked.playerJid AS playerJid,
+          ranked.pushName AS pushName,
+          ranked.totalMatches AS totalMatches,
+          ranked.totalWins AS totalWins,
+          ranked.totalPoints AS totalPoints,
+          ranked.rank AS rank
+        FROM (
+          SELECT
+            player_jid AS playerJid,
+            MAX(push_name) AS pushName,
+            SUM(total_matches) AS totalMatches,
+            SUM(total_wins) AS totalWins,
+            SUM(total_points) AS totalPoints,
+            ROW_NUMBER() OVER (
+              ORDER BY SUM(total_wins) DESC, SUM(total_points) DESC, SUM(total_matches) ASC, MAX(push_name) ASC
+            ) AS rank
+          FROM (
+            SELECT player_jid, push_name, total_matches, total_wins, total_points
+            FROM player_profile
+            UNION ALL
+            SELECT player_jid, push_name, total_matches, total_wins, total_points
+            FROM minigame_stats
+          )
+          GROUP BY player_jid
+        ) AS ranked
+        WHERE ranked.playerJid = ?
+      `,
+      )
+      .get(playerJid) as PlayerRankInfo | undefined;
+
+    return row ?? null;
+  }
+
   close(): void {
     this.db.close();
   }

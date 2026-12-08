@@ -119,11 +119,29 @@ describe('StatsRepository & Leaderboard (Milestone 5)', () => {
       isGroup: true,
     });
 
-    expect(sent[0].text).toContain('STATISTIK UNO');
+    await controller.handleMessage({
+      chatJid: 'g1@g.us',
+      senderJid: 'p1@s.whatsapp.net',
+      senderName: 'Andi',
+      text: '.rank uno',
+      isGroup: true,
+    });
+
+    await controller.handleMessage({
+      chatJid: 'g1@g.us',
+      senderJid: 'p2@s.whatsapp.net',
+      senderName: 'Budi',
+      text: '.leaderboard uno',
+      isGroup: true,
+    });
+
+    expect(sent[0].text).toContain('STATISTIK GLOBAL (SEMUA GAME)');
     expect(sent[0].text).toContain('#1');
     expect(sent[0].text).toContain('50');
-    expect(sent[1].text).toContain('LEADERBOARD UNO');
+    expect(sent[1].text).toContain('LEADERBOARD GLOBAL (SEMUA GAME)');
     expect(sent[1].text).toContain('Andi');
+    expect(sent[2].text).toContain('STATISTIK UNO');
+    expect(sent[3].text).toContain('LEADERBOARD UNO');
   });
 
   it('persists and retrieves per-group rules', () => {

@@ -7,5 +7,6 @@ export {
   formatOneCardWarning,
   formatRoomRulesMessage,
   formatTurnMessage,
+  formatUnoHelpMessage,
   formatWinnerMessage,
 } from '../../formatter/messageTemplates.js';

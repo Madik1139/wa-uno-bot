@@ -102,9 +102,31 @@ describe('Multi-Game Integration via UnoBotController + GameRegistry', () => {
     expect(sent[sent.length - 1].text).toContain('STATISTIK KUIS TRIVIA');
     expect(sent[sent.length - 1].text).toContain('200');
 
+    await controller.handleMessage(makeMsg('.lb'));
+    expect(sent[sent.length - 1].text).toContain('LEADERBOARD GLOBAL');
+    expect(sent[sent.length - 1].text).toContain('350 poin');
+
+    await controller.handleMessage(makeMsg('.rank'));
+    expect(sent[sent.length - 1].text).toContain('STATISTIK GLOBAL');
+    expect(sent[sent.length - 1].text).toContain('350');
+
     await controller.handleMessage(makeMsg('.lb all'));
     expect(sent[sent.length - 1].text).toContain('LEADERBOARD GLOBAL');
     expect(sent[sent.length - 1].text).toContain('350 poin');
+
+    await controller.handleMessage(makeMsg('.lb gameasing'));
+    expect(sent[sent.length - 1].text).toContain('tidak ditemukan');
+
+    await controller.handleMessage(makeMsg('.help uno'));
+    expect(sent[sent.length - 1].text).toContain('Panduan UNO');
+
+    await controller.handleMessage(makeMsg('.rule'));
+    expect(sent[sent.length - 1].text).toContain('ATURAN PERMAINAN');
+    expect(sent[sent.length - 1].text).toContain('.rule domino');
+
+    await controller.handleMessage(makeMsg('.join'));
+    expect(sent[sent.length - 1].text).toContain('Belum ada permainan aktif');
+    expect(sent[sent.length - 1].text).not.toContain('meja UNO');
 
     controller.clearAllGames();
     store.clearAllRooms();
