@@ -56,6 +56,8 @@ export interface IncomingMessageContext {
   groupName?: string;
   isGroupAdmin?: boolean;
   isBotMentioned?: boolean;
+  quotedText?: string;
+  isReplyingToBot?: boolean;
 }
 
 export interface UnoBotControllerOptions {
@@ -86,6 +88,8 @@ const DEFAULT_AI_DAILY_LIMIT = 150;
 const DEFAULT_AI_FAQ_CACHE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_AI_FAQ_CACHE_MAX_ENTRIES = 200;
 const DEFAULT_BOT_TURN_DELAY_MS = 1500;
+const MAX_QUOTED_TEXT_LENGTH = 500;
+const DEFAULT_QUOTED_AI_PROMPT = 'Tolong tanggapi atau jelaskan pesan yang saya reply.';
 
 function parseNonNegativeInt(raw: string | undefined, fallback: number): number {
   if (raw === undefined || raw.trim() === '') return fallback;
@@ -282,6 +286,7 @@ export class UnoBotController {
     senderJid: string,
     isGroup: boolean,
     prompt = '',
+    quoted?: { text?: string; isBot?: boolean },
   ): string {
     const p = process.env.BOT_PREFIX || '.';
     const activeGameSummary = this.gameRegistry.getAiContextSummary(
@@ -289,29 +294,44 @@ export class UnoBotController {
       isGroup,
       senderJid,
     );
+    const quotedText = quoted?.text?.trim().slice(0, MAX_QUOTED_TEXT_LENGTH) || '';
     const includeBotContext =
-      Boolean(activeGameSummary) || this.isBotOrGamePrompt(prompt);
+      Boolean(activeGameSummary) ||
+      this.isBotOrGamePrompt(prompt) ||
+      this.isBotOrGamePrompt(quotedText);
+
+    const lines: string[] = [];
 
     if (!includeBotContext) {
-      return `Lokasi chat: ${isGroup ? 'GRUP' : 'DM PRIBADI'}`;
+      lines.push(`Lokasi chat: ${isGroup ? 'GRUP' : 'DM PRIBADI'}`);
+    } else {
+      lines.push(
+        `[DAFTAR PERINTAH BOT (Multi-Game, Prefix: "${p}")]`,
+        `1) UNO (Grup): ${p}uno (buka meja), ${p}join/${p}j (2-10 pemain), ${p}addbot [1-3], ${p}delbot, ${p}leave, ${p}start, ${p}rule (${p}rule standar / ${p}rule seru), ${p}1/${p}2 (main kartu), ${p}2 4 (combo), ${p}draw/${p}d, ${p}uno!/${p}u, ${p}catch/${p}c, ${p}hand/${p}h, ${p}hint (DM), ${p}stop.`,
+        `2) Kuis Trivia AI (Grup & DM): ${p}kuis [topik] [jumlah] (3-10 soal), jawab ${p}a/${p}b/${p}c/${p}d (1 kesempatan/soal), ${p}skip, ${p}stop.`,
+        `3) Tebak Kata / 20 Pertanyaan AI (Grup & DM): ${p}tebakkata/${p}tk [kategori], ${p}tanya/${p}q <pertanyaan Ya/Tidak>, ${p}tebak/${p}g <kata>, ${p}hint (maks 3x), ${p}nyerah/${p}stop.`,
+        `4) Undercover / Mr. White (Grup, min 3 pemain): ${p}undercover/${p}uc [tema], ${p}join, ${p}addbot, ${p}start (1 DM kata rahasia), ${p}clue <teks>, ${p}vote <nomor>, ${p}tebak <kata> (khusus Mr. White), ${p}kata (DM), ${p}stop.`,
+        `5) Domino / Gaple (Grup, 2-4 pemain): ${p}domino/${p}gaple, ${p}join, ${p}addbot [1-3], ${p}start (7 batu via DM), ${p}1/${p}1 kiri/${p}1 kanan/${p}3-5 (buang batu), ${p}pass/${p}draw, ${p}hand, ${p}meja, ${p}stop.`,
+        `6) Remi Cangkulan (Grup, 2-6 pemain): ${p}cangkulan/${p}remi [5-7], ${p}join, ${p}addbot [1-5], ${p}start (kartu via DM), ${p}1/${p}as sekop (ikut kembang, kartu tertinggi tentukan kembang berikutnya), ${p}cangkul/${p}d, ${p}hand, ${p}meja, ${p}stop.`,
+        `Umum: ${p}help [uno|domino|cangkulan|kuis|tebakkata|undercover], ${p}rule [game] (atur aturan tiap game), ${p}rank [game], ${p}lb [game|all], ${p}ai <tanya> (${p}ai reset).`,
+        `Lokasi chat: ${isGroup ? 'GRUP' : 'DM PRIBADI'}`,
+      );
+
+      if (activeGameSummary) {
+        lines.push('', activeGameSummary);
+      } else {
+        lines.push('Status game di chat ini: Tidak ada permainan atau lobi aktif saat ini.');
+      }
     }
 
-    const lines: string[] = [
-      `[DAFTAR PERINTAH BOT (Multi-Game, Prefix: "${p}")]`,
-      `1) UNO (Grup): ${p}uno (buka meja), ${p}join/${p}j (2-10 pemain), ${p}addbot [1-3], ${p}delbot, ${p}leave, ${p}start, ${p}rule (${p}rule standar / ${p}rule seru), ${p}1/${p}2 (main kartu), ${p}2 4 (combo), ${p}draw/${p}d, ${p}uno!/${p}u, ${p}catch/${p}c, ${p}hand/${p}h, ${p}hint (DM), ${p}stop.`,
-      `2) Kuis Trivia AI (Grup & DM): ${p}kuis [topik] [jumlah] (3-10 soal), jawab ${p}a/${p}b/${p}c/${p}d (1 kesempatan/soal), ${p}skip, ${p}stop.`,
-      `3) Tebak Kata / 20 Pertanyaan AI (Grup & DM): ${p}tebakkata/${p}tk [kategori], ${p}tanya/${p}q <pertanyaan Ya/Tidak>, ${p}tebak/${p}g <kata>, ${p}hint (maks 3x), ${p}nyerah/${p}stop.`,
-      `4) Undercover / Mr. White (Grup, min 3 pemain): ${p}undercover/${p}uc [tema], ${p}join, ${p}addbot, ${p}start (1 DM kata rahasia), ${p}clue <teks>, ${p}vote <nomor>, ${p}tebak <kata> (khusus Mr. White), ${p}kata (DM), ${p}stop.`,
-      `5) Domino / Gaple (Grup, 2-4 pemain): ${p}domino/${p}gaple, ${p}join, ${p}addbot [1-3], ${p}start (7 batu via DM), ${p}1/${p}1 kiri/${p}1 kanan/${p}3-5 (buang batu), ${p}pass/${p}draw, ${p}hand, ${p}meja, ${p}stop.`,
-      `6) Remi Cangkulan (Grup, 2-6 pemain): ${p}cangkulan/${p}remi [5-7], ${p}join, ${p}addbot [1-5], ${p}start (kartu via DM), ${p}1/${p}as sekop (ikut kembang, kartu tertinggi tentukan kembang berikutnya), ${p}cangkul/${p}d, ${p}hand, ${p}meja, ${p}stop.`,
-      `Umum: ${p}help [uno|domino|cangkulan|kuis|tebakkata|undercover], ${p}rule [game] (atur aturan tiap game), ${p}rank [game], ${p}lb [game|all], ${p}ai <tanya> (${p}ai reset).`,
-      `Lokasi chat: ${isGroup ? 'GRUP' : 'DM PRIBADI'}`,
-    ];
-
-    if (activeGameSummary) {
-      lines.push('', activeGameSummary);
-    } else {
-      lines.push('Status game di chat ini: Tidak ada permainan atau lobi aktif saat ini.');
+    if (quotedText) {
+      lines.push(
+        '',
+        '[PESAN YANG DI-REPLY PENGGUNA]',
+        `Pengirim pesan yang di-reply: ${quoted?.isBot ? 'Bot (kamu sendiri)' : 'Peserta chat'}`,
+        `Isi pesan yang di-reply:\n"""\n${quotedText}\n"""`,
+        'Gunakan isi pesan yang di-reply di atas sebagai konteks utama untuk menjawab pesan pengguna saat ini.',
+      );
     }
 
     return lines.join('\n');
@@ -378,6 +398,7 @@ export class UnoBotController {
     prompt: string,
     isGroup: boolean,
     mentionSender = false,
+    quoted?: { text?: string; isBot?: boolean },
   ): Promise<void> {
     if (!this.aiClient) {
       await this.enqueueText(
@@ -403,12 +424,13 @@ export class UnoBotController {
       return;
     }
 
+    const hasQuotedText = Boolean(quoted?.text?.trim());
     const hasActiveGame = Boolean(
       this.gameRegistry.getActiveModule(replyJid) ||
         (!isGroup && this.unoController.hasActiveRoomForPlayer(senderJid)),
     );
     const faqKey = this.normalizeFaqKey(prompt);
-    const cacheable = this.isFaqCacheable(faqKey, hasActiveGame);
+    const cacheable = !hasQuotedText && this.isFaqCacheable(faqKey, hasActiveGame);
 
     if (cacheable) {
       const cached = this.getCachedFaqAnswer(faqKey, now);
@@ -436,7 +458,7 @@ export class UnoBotController {
     }
 
     try {
-      const context = this.buildBotAiContext(replyJid, senderJid, isGroup, prompt);
+      const context = this.buildBotAiContext(replyJid, senderJid, isGroup, prompt, quoted);
       const answer = await this.aiClient.ask(
         prompt.slice(0, MAX_AI_PROMPT_LENGTH),
         senderName,
@@ -487,6 +509,10 @@ export class UnoBotController {
       }
     }
 
+    const quoted = ctx.quotedText
+      ? { text: ctx.quotedText, isBot: ctx.isReplyingToBot }
+      : undefined;
+
     if (!cmd) {
       if (ctx.isGroup) {
         if (
@@ -502,14 +528,15 @@ export class UnoBotController {
           if (handledLobby) {
             return;
           }
-          if (this.aiClient && cleanedPrompt.length >= 4) {
+          if (this.aiClient && (cleanedPrompt.length >= 4 || Boolean(ctx.quotedText))) {
             await this.handleAiQuestion(
               ctx.chatJid,
               ctx.senderJid,
               ctx.senderName,
-              cleanedPrompt,
+              cleanedPrompt || DEFAULT_QUOTED_AI_PROMPT,
               true,
               true,
+              quoted,
             );
           } else {
             await this.enqueueText(
@@ -518,7 +545,38 @@ export class UnoBotController {
               [ctx.senderJid],
             );
           }
+        } else if (
+          ctx.isReplyingToBot &&
+          this.aiClient &&
+          isGroupAllowed(ctx.chatJid) &&
+          ctx.text.trim().length >= 2 &&
+          this.rateLimiter.allow(ctx.senderJid, now)
+        ) {
+          await this.handleAiQuestion(
+            ctx.chatJid,
+            ctx.senderJid,
+            ctx.senderName,
+            ctx.text.trim(),
+            true,
+            true,
+            quoted,
+          );
         }
+      } else if (
+        ctx.isReplyingToBot &&
+        this.aiClient &&
+        ctx.text.trim().length >= 2 &&
+        this.rateLimiter.allow(ctx.senderJid, now)
+      ) {
+        await this.handleAiQuestion(
+          ctx.chatJid,
+          ctx.senderJid,
+          ctx.senderName,
+          ctx.text.trim(),
+          false,
+          false,
+          quoted,
+        );
       } else if (isDmGreeting(ctx.text) && this.rateLimiter.allow(ctx.senderJid, now)) {
         await this.enqueueText(ctx.senderJid, formatDmGreetingMessage(ctx.senderName));
       }
@@ -527,9 +585,21 @@ export class UnoBotController {
 
     // Global commands supported in both DM & Group
     if (cmd.type === 'ai_empty') {
+      if (ctx.quotedText) {
+        await this.handleAiQuestion(
+          ctx.chatJid,
+          ctx.senderJid,
+          ctx.senderName,
+          DEFAULT_QUOTED_AI_PROMPT,
+          ctx.isGroup,
+          ctx.isGroup,
+          quoted,
+        );
+        return;
+      }
       await this.enqueueText(
         ctx.chatJid,
-        '❓ Tulis pertanyaan setelah `.ai`. Contoh: `.ai ada game apa saja di bot ini?`',
+        '❓ Tulis pertanyaan setelah *.ai*. Contoh: *.ai ada game apa saja di bot ini?*',
       );
       return;
     }
@@ -541,6 +611,7 @@ export class UnoBotController {
         cmd.prompt,
         ctx.isGroup,
         ctx.isGroup,
+        quoted,
       );
       return;
     }
@@ -624,16 +695,21 @@ function unwrapMessageContent(
   return m;
 }
 
-function extractMessageText(msg: WAMessage): string {
-  const m = unwrapMessageContent(msg.message);
+function extractContentText(content: WAMessageContent | null | undefined): string {
+  const m = unwrapMessageContent(content);
   if (!m) return '';
   return (
     m.conversation ||
     m.extendedTextMessage?.text ||
     m.imageMessage?.caption ||
     m.videoMessage?.caption ||
+    m.documentMessage?.caption ||
     ''
   );
+}
+
+function extractMessageText(msg: WAMessage): string {
+  return extractContentText(msg.message);
 }
 
 /**
@@ -951,16 +1027,36 @@ export async function startWhatsAppBot(
         }
 
         const senderName = msg.pushName || senderJid.split('@')[0];
-        const mentionedJids =
-          unwrapped?.extendedTextMessage?.contextInfo?.mentionedJid ??
-          unwrapped?.imageMessage?.contextInfo?.mentionedJid ??
-          [];
+        const contextInfo =
+          unwrapped?.extendedTextMessage?.contextInfo ??
+          unwrapped?.imageMessage?.contextInfo ??
+          unwrapped?.videoMessage?.contextInfo ??
+          unwrapped?.documentMessage?.contextInfo;
+        const mentionedJids = contextInfo?.mentionedJid ?? [];
         const isBotMentioned =
           mentionedJids.some((m) => {
             const norm = normalizePlayerJid({ remoteJid: m });
             const userPart = norm.split('@')[0];
             return (norm !== '' && botJids.has(norm)) || (userPart !== '' && botUsers.has(userPart));
           }) || Array.from(botUsers).some((u) => text.includes(`@${u}`));
+
+        const quotedMessage = contextInfo?.quotedMessage;
+        const rawQuotedText = quotedMessage ? extractContentText(quotedMessage).trim() : '';
+        const quotedText = rawQuotedText
+          ? rawQuotedText.slice(0, MAX_QUOTED_TEXT_LENGTH)
+          : undefined;
+        const quotedStanzaId = contextInfo?.stanzaId ?? undefined;
+        const quotedParticipantNorm = contextInfo?.participant
+          ? normalizePlayerJid({ remoteJid: contextInfo.participant })
+          : '';
+        const quotedParticipantUser = quotedParticipantNorm.split('@')[0] ?? '';
+        const isReplyingToBot = Boolean(
+          quotedMessage &&
+            ((quotedStanzaId && sentMessages.has(quotedStanzaId)) ||
+              (quotedParticipantNorm !== '' && botJids.has(quotedParticipantNorm)) ||
+              (quotedParticipantUser !== '' && botUsers.has(quotedParticipantUser))),
+        );
+
         const groupCtx = isGroup
           ? await resolveGroupContext(sock, chatJid, senderJid)
           : { groupName: undefined, isGroupAdmin: false };
@@ -975,6 +1071,8 @@ export async function startWhatsAppBot(
             groupName: groupCtx.groupName,
             isGroupAdmin: groupCtx.isGroupAdmin,
             isBotMentioned,
+            quotedText,
+            isReplyingToBot,
           });
         } catch (err) {
           logger.error({ err, chatJid }, 'Error handling incoming WhatsApp command');

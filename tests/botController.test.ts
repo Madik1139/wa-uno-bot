@@ -1858,4 +1858,101 @@ describe('UnoBotController End-to-End Flow (Milestone 4 DoD)', () => {
     });
     expect(askMock).toHaveBeenCalledTimes(3);
   });
+
+  it('answers AI questions using replied/quoted message context and supports direct reply to bot without .ai', async () => {
+    const sentTexts: Array<{ jid: string; text: string }> = [];
+    const capturedCalls: Array<{ prompt: string; context?: string }> = [];
+    const askMock = vi.fn(
+      async (prompt: string, _sender: string, opts?: string | { context?: string }) => {
+        const context = typeof opts === 'object' ? opts.context : undefined;
+        capturedCalls.push({ prompt, context });
+        return `Balas:${prompt}`;
+      },
+    );
+
+    const controller = new UnoBotController({
+      transport: {
+        async sendText(jid, text) {
+          sentTexts.push({ jid, text });
+        },
+        async sendSticker() {},
+      },
+      queue: new OutgoingQueue({ minDelayMs: 0, maxDelayMs: 0, sleep: async () => {} }),
+      store: new RoomStore(),
+      rateLimiter: new IncomingRateLimiter(0),
+      aiRateLimiter: new IncomingRateLimiter(0),
+      aiGroupCooldownMs: 0,
+      aiClient: { ask: askMock },
+    });
+
+    // 1. Replying to another user's message with .ai includes quoted text in context
+    await controller.handleMessage({
+      chatJid: 'g-reply@g.us',
+      senderJid: 'p1@s.whatsapp.net',
+      senderName: 'Andi',
+      text: '.ai maksud kalimat ini apa?',
+      isGroup: true,
+      quotedText: 'Server mengalami timeout 504 karena upstream lambat.',
+      isReplyingToBot: false,
+    });
+    expect(askMock).toHaveBeenCalledTimes(1);
+    expect(capturedCalls[0].prompt).toBe('maksud kalimat ini apa?');
+    expect(capturedCalls[0].context).toContain('[PESAN YANG DI-REPLY PENGGUNA]');
+    expect(capturedCalls[0].context).toContain('Server mengalami timeout 504');
+    expect(sentTexts.at(-1)?.text).toContain('🤖 Balas:maksud kalimat ini apa?');
+
+    // 2. Replying to a message with bare ".ai" still triggers AI using quoted text
+    await controller.handleMessage({
+      chatJid: 'g-reply@g.us',
+      senderJid: 'p1@s.whatsapp.net',
+      senderName: 'Andi',
+      text: '.ai',
+      isGroup: true,
+      quotedText: 'Apa bedanya TCP dan UDP?',
+      isReplyingToBot: false,
+    });
+    expect(askMock).toHaveBeenCalledTimes(2);
+    expect(capturedCalls[1].context).toContain('Apa bedanya TCP dan UDP?');
+
+    // 3. Direct reply to bot message in group WITHOUT .ai or @mention triggers AI
+    await controller.handleMessage({
+      chatJid: 'g-reply@g.us',
+      senderJid: 'p2@s.whatsapp.net',
+      senderName: 'Budi',
+      text: 'bisa kasih contoh lebih singkat?',
+      isGroup: true,
+      quotedText: '🤖 TCP bersifat connection-oriented sedangkan UDP connectionless.',
+      isReplyingToBot: true,
+    });
+    expect(askMock).toHaveBeenCalledTimes(3);
+    expect(capturedCalls[2].prompt).toBe('bisa kasih contoh lebih singkat?');
+    expect(capturedCalls[2].context).toContain('Bot (kamu sendiri)');
+    expect(capturedCalls[2].context).toContain('TCP bersifat connection-oriented');
+
+    // 4. Direct reply to bot message in DM WITHOUT .ai triggers AI
+    await controller.handleMessage({
+      chatJid: 'p1@s.whatsapp.net',
+      senderJid: 'p1@s.whatsapp.net',
+      senderName: 'Andi',
+      text: 'lanjutin dong',
+      isGroup: false,
+      quotedText: '🤖 Berikut ringkasan langkah pertama...',
+      isReplyingToBot: true,
+    });
+    expect(askMock).toHaveBeenCalledTimes(4);
+    expect(capturedCalls[3].prompt).toBe('lanjutin dong');
+    expect(capturedCalls[3].context).toContain('Berikut ringkasan langkah pertama');
+
+    // 5. Replying to a non-bot message without .ai or @mention does NOT trigger AI
+    await controller.handleMessage({
+      chatJid: 'g-reply@g.us',
+      senderJid: 'p2@s.whatsapp.net',
+      senderName: 'Budi',
+      text: 'oh gitu ya',
+      isGroup: true,
+      quotedText: 'Besok jadi kumpul jam 7?',
+      isReplyingToBot: false,
+    });
+    expect(askMock).toHaveBeenCalledTimes(4);
+  });
 });
