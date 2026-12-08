@@ -176,6 +176,7 @@ const LOBBY_COMMAND_SYSTEM_INSTRUCTION = [
 
 interface GeminiCandidatePart {
   text?: string;
+  thought?: boolean;
 }
 
 interface GeminiResponse {
@@ -183,7 +184,27 @@ interface GeminiResponse {
     content?: {
       parts?: GeminiCandidatePart[];
     };
+    finishReason?: string;
   }>;
+  promptFeedback?: { blockReason?: string };
+}
+
+/**
+ * Newer Gemini models "think" before answering and those thinking tokens count
+ * against maxOutputTokens. Without extra headroom a longer prompt (e.g. a reply
+ * with bot/game context) can burn the whole budget on thinking and return no text.
+ */
+const THINKING_TOKEN_HEADROOM = 1024;
+
+/** Gemini answered 200 OK but without usable text (e.g. MAX_TOKENS, SAFETY). */
+export class GeminiEmptyResponseError extends Error {
+  constructor(
+    readonly model: string,
+    readonly detail: string,
+  ) {
+    super('GEMINI_EMPTY_RESPONSE');
+    this.name = 'GeminiEmptyResponseError';
+  }
 }
 
 /**
@@ -287,7 +308,7 @@ export class GeminiAiClient implements AiResponder {
         },
         contents,
         generationConfig: {
-          maxOutputTokens: config?.maxOutputTokens ?? 300,
+          maxOutputTokens: (config?.maxOutputTokens ?? 300) + THINKING_TOKEN_HEADROOM,
           temperature: config?.temperature ?? 0.7,
         },
       }),
@@ -299,14 +320,21 @@ export class GeminiAiClient implements AiResponder {
     }
 
     const data = (await response.json()) as GeminiResponse;
+    const candidate = data.candidates?.[0];
     const text =
-      data.candidates?.[0]?.content?.parts
-        ?.map((part) => part.text ?? '')
+      candidate?.content?.parts
+        ?.filter((part) => !part.thought)
+        .map((part) => part.text ?? '')
         .join('')
         .trim() || '';
 
     if (!text) {
-      throw new Error('GEMINI_EMPTY_RESPONSE');
+      const reason =
+        candidate?.finishReason ??
+        (data.promptFeedback?.blockReason
+          ? `BLOCKED_${data.promptFeedback.blockReason}`
+          : 'NO_CANDIDATE');
+      throw new GeminiEmptyResponseError(model, `finishReason=${reason}`);
     }
 
     return text;
@@ -344,7 +372,10 @@ export class GeminiAiClient implements AiResponder {
           model,
           error: msg,
           status,
-          detail: err instanceof GeminiHttpError ? err.detail : undefined,
+          detail:
+            err instanceof GeminiHttpError || err instanceof GeminiEmptyResponseError
+              ? err.detail
+              : undefined,
         });
         return undefined;
       }

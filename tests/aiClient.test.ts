@@ -138,6 +138,59 @@ describe('GeminiAiClient', () => {
     expect(String(fetchMock.mock.calls[2][0])).toContain('/models/m1:generateContent');
   });
 
+  it('adds thinking headroom, ignores thought parts, and falls back on empty MAX_TOKENS answers', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ candidates: [{ content: { parts: [] }, finishReason: 'MAX_TOKENS' }] }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [{ text: 'mikir dulu...', thought: true }, { text: 'Info game di sini.' }],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      );
+    const client = new GeminiAiClient({
+      apiKey: 'test-key',
+      model: 'm1',
+      fallbackModels: ['m2'],
+      fetchImpl: fetchMock,
+    });
+
+    await expect(client.ask('Info game', 'Andi')).resolves.toBe('Info game di sini.');
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)) as {
+      generationConfig: { maxOutputTokens: number };
+    };
+    expect(body.generationConfig.maxOutputTokens).toBeGreaterThan(1000);
+
+    const emptyOnly = vi.fn<typeof fetch>().mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({ candidates: [{ content: { parts: [] }, finishReason: 'MAX_TOKENS' }] }),
+          { status: 200 },
+        ),
+    );
+    const failClient = new GeminiAiClient({
+      apiKey: 'test-key',
+      model: 'm1',
+      fallbackModels: [],
+      fetchImpl: emptyOnly,
+    });
+    const err = await failClient.ask('halo', 'Andi').catch((e: unknown) => e);
+    expect(String((err as Error).message)).toContain('finishReason=MAX_TOKENS');
+  });
+
   it('skips models that returned 404 on subsequent requests', async () => {
     const ok = () =>
       new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }), {
