@@ -16,3 +16,9 @@
 | **UT-10** | Penalti Lupa UNO | Pemain 0 sisa 1 kartu (`calledUno = false`), pemain 1 `.catch` | Pemain 0 bertambah 2 kartu; `calledUno` tetap `false`. |
 | **UT-11** | Daur Ulang Dek Habis | `drawPile.length = 0`, `discardPile.length = 15`, pemain `.draw` | `drawPile` terisi 14 kartu teracak, `discardPile` menyisakan 1 kartu atas, pemain mendapat 1 kartu. |
 | **UT-12** | Kondisi Menang | Pemain 0 sisa 1 kartu sah dan memainkannya | `room.status` berubah menjadi `'FINISHED'`, pemenang tercatat. |
+
+## Cakupan Test Suite Tambahan (`npm test`)
+Selain 12 skenario inti di `tests/unoEngine.test.ts`, suite pengujian Vitest juga mencakup:
+- **Adapter & Transport:** `tests/commandParser.test.ts`, `tests/outgoingQueue.test.ts`, `tests/botController.test.ts`, `tests/aiClient.test.ts`, `tests/messageTemplates.test.ts`.
+- **Store & Aset:** `tests/assetCache.test.ts` (validasi 108 stiker WebP 512x512 < 100 KB), `tests/roomStore.test.ts`, `tests/statsRepository.test.ts`.
+- **Multi-Game Core & Modules:** `tests/core/*` (`GameRegistry`, `SessionStore`, isolasi sesi multi-game) dan `tests/games/*` (engine & controller untuk Cangkulan, Domino, Trivia, Twenty Questions, dan Undercover).

@@ -22,6 +22,19 @@ export interface RecordMatchInput {
   endedAt?: number;
 }
 
+export interface MinigameParticipantResult {
+  jid: string;
+  name: string;
+  isWinner: boolean;
+  points: number;
+}
+
+export interface RecordMinigameInput {
+  gameType: string;
+  participants: MinigameParticipantResult[];
+  endedAt?: number;
+}
+
 /**
  * Calculates official UNO points for a list of remaining cards in a player's hand.
  */
@@ -95,6 +108,25 @@ export class StatsRepository {
         rules_json TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS minigame_stats (
+        player_jid TEXT NOT NULL,
+        game_type TEXT NOT NULL,
+        push_name TEXT NOT NULL,
+        total_matches INTEGER NOT NULL DEFAULT 0,
+        total_wins INTEGER NOT NULL DEFAULT 0,
+        total_points INTEGER NOT NULL DEFAULT 0,
+        last_played_at TEXT NOT NULL,
+        PRIMARY KEY (player_jid, game_type)
+      );
+
+      CREATE TABLE IF NOT EXISTS game_rules (
+        chat_jid TEXT NOT NULL,
+        game_id TEXT NOT NULL,
+        rules_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (chat_jid, game_id)
+      );
     `);
   }
 
@@ -122,6 +154,34 @@ export class StatsRepository {
       `,
       )
       .run(groupJid, JSON.stringify(rules), new Date().toISOString());
+  }
+
+  getGameRules<T extends object>(chatJid: string, gameId: string): Partial<T> | null {
+    const row = this.db
+      .prepare(
+        'SELECT rules_json AS rulesJson FROM game_rules WHERE chat_jid = ? AND game_id = ?',
+      )
+      .get(chatJid, gameId) as { rulesJson: string } | undefined;
+    if (!row) return null;
+    try {
+      return JSON.parse(row.rulesJson) as Partial<T>;
+    } catch {
+      return null;
+    }
+  }
+
+  saveGameRules<T extends object>(chatJid: string, gameId: string, rules: T): void {
+    this.db
+      .prepare(
+        `
+        INSERT INTO game_rules (chat_jid, game_id, rules_json, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(chat_jid, game_id) DO UPDATE SET
+          rules_json = excluded.rules_json,
+          updated_at = excluded.updated_at
+      `,
+      )
+      .run(chatJid, gameId, JSON.stringify(rules), new Date().toISOString());
   }
 
   /**
@@ -259,6 +319,135 @@ export class StatsRepository {
       .get(playerJid) as PlayerRankInfo | undefined;
 
     return row ?? null;
+  }
+
+  /**
+   * Records a finished minigame session for all human participants atomically.
+   */
+  recordMinigameResult(input: RecordMinigameInput): void {
+    if (input.participants.length === 0) return;
+    const endedAtIso = new Date(input.endedAt ?? Date.now()).toISOString();
+    const upsert = this.db.prepare(`
+      INSERT INTO minigame_stats (
+        player_jid, game_type, push_name, total_matches, total_wins, total_points, last_played_at
+      ) VALUES (?, ?, ?, 1, ?, ?, ?)
+      ON CONFLICT(player_jid, game_type) DO UPDATE SET
+        push_name = excluded.push_name,
+        total_matches = minigame_stats.total_matches + 1,
+        total_wins = minigame_stats.total_wins + excluded.total_wins,
+        total_points = minigame_stats.total_points + excluded.total_points,
+        last_played_at = excluded.last_played_at
+    `);
+
+    const tx = this.db.transaction(() => {
+      for (const participant of input.participants) {
+        upsert.run(
+          participant.jid,
+          input.gameType,
+          participant.name,
+          participant.isWinner ? 1 : 0,
+          Math.max(0, Math.floor(participant.points)),
+          endedAtIso,
+        );
+      }
+    });
+
+    tx();
+  }
+
+  /**
+   * Returns leaderboard entries for a specific minigame type.
+   */
+  getMinigameLeaderboard(gameType: string, limit = 10): PlayerRankInfo[] {
+    const rows = this.db
+      .prepare(
+        `
+        SELECT
+          player_jid AS playerJid,
+          push_name AS pushName,
+          total_matches AS totalMatches,
+          total_wins AS totalWins,
+          total_points AS totalPoints
+        FROM minigame_stats
+        WHERE game_type = ?
+        ORDER BY total_wins DESC, total_points DESC, total_matches ASC, push_name ASC
+        LIMIT ?
+      `,
+      )
+      .all(gameType, limit) as Omit<PlayerRankInfo, 'rank'>[];
+
+    return rows.map((row, idx) => ({
+      ...row,
+      rank: idx + 1,
+    }));
+  }
+
+  /**
+   * Returns a single player's stats and rank for a specific minigame type.
+   */
+  getMinigamePlayerRank(playerJid: string, gameType: string): PlayerRankInfo | null {
+    const row = this.db
+      .prepare(
+        `
+        SELECT
+          ranked.player_jid AS playerJid,
+          ranked.push_name AS pushName,
+          ranked.total_matches AS totalMatches,
+          ranked.total_wins AS totalWins,
+          ranked.total_points AS totalPoints,
+          ranked.rank AS rank
+        FROM (
+          SELECT
+            player_jid,
+            push_name,
+            total_matches,
+            total_wins,
+            total_points,
+            ROW_NUMBER() OVER (
+              ORDER BY total_wins DESC, total_points DESC, total_matches ASC, push_name ASC
+            ) AS rank
+          FROM minigame_stats
+          WHERE game_type = ?
+        ) AS ranked
+        WHERE ranked.player_jid = ?
+      `,
+      )
+      .get(gameType, playerJid) as PlayerRankInfo | undefined;
+
+    return row ?? null;
+  }
+
+  /**
+   * Returns a combined global leaderboard across UNO and all minigames.
+   */
+  getCombinedLeaderboard(limit = 10): PlayerRankInfo[] {
+    const rows = this.db
+      .prepare(
+        `
+        SELECT
+          player_jid AS playerJid,
+          MAX(push_name) AS pushName,
+          SUM(total_matches) AS totalMatches,
+          SUM(total_wins) AS totalWins,
+          SUM(total_points) AS totalPoints
+        FROM (
+          SELECT player_jid, push_name, total_matches, total_wins, total_points
+          FROM player_profile
+          UNION ALL
+          SELECT player_jid, push_name, total_matches, total_wins, total_points
+          FROM minigame_stats
+        )
+        GROUP BY player_jid
+        ORDER BY totalWins DESC, totalPoints DESC, totalMatches ASC, pushName ASC
+        LIMIT ?
+      `,
+      )
+      .all(limit) as Omit<PlayerRankInfo, 'rank'>[];
+
+    return rows.map((row, idx) => ({
+      ...row,
+      rank: idx + 1,
+    }));
   }
 
   close(): void {

@@ -129,6 +129,7 @@ function clonePlayer(player: Player): Player {
     name: player.name,
     hand: player.hand.map(cloneCard),
     calledUno: player.calledUno,
+    ...(player.isBot ? { isBot: true } : {}),
   };
 }
 
@@ -263,16 +264,21 @@ export function canPlayCard(card: Card, topCard: Card): boolean {
   return card.color === activeColor || card.value === topCard.value;
 }
 
+export const BOT_JID_PREFIX = 'bot_uno_';
+
 /**
- * Picks the best legal card for an AFK auto-play turn, preferring normal cards -> action cards -> wilds.
- * Returns null if the player has no playable card.
+ * Checks whether a player is an AI bot player.
  */
-export function pickAutoPlayCard(
-  room: GameRoom,
-  player: Player,
-): { card: Card; chosenColor?: ActiveColor } | null {
+export function isBotPlayer(player: Pick<Player, 'jid' | 'isBot'>): boolean {
+  return Boolean(player.isBot || player.jid.startsWith(BOT_JID_PREFIX));
+}
+
+/**
+ * Returns all cards in `player.hand` that can legally be played given the current room state.
+ */
+export function getLegalCards(room: GameRoom, player: Player): Card[] {
   const topCard = room.discardPile[room.discardPile.length - 1];
-  const candidates = player.hand.filter((card) => {
+  return player.hand.filter((card) => {
     if (room.pendingDrawStack > 0) {
       return (
         card.value === 'wild_draw4' ||
@@ -281,6 +287,38 @@ export function pickAutoPlayCard(
     }
     return topCard ? canPlayCard(card, topCard) : true;
   });
+}
+
+/**
+ * Picks the most frequent non-wild color in a player's hand.
+ */
+export function pickDominantColor(hand: Card[], excludeCardId?: string): ActiveColor {
+  const counts: Record<ActiveColor, number> = { red: 0, yellow: 0, green: 0, blue: 0 };
+  for (const c of hand) {
+    if (c.id !== excludeCardId && c.color !== 'wild') {
+      counts[c.color]++;
+    }
+  }
+  let bestColor: ActiveColor = 'red';
+  let bestCount = -1;
+  for (const color of MAIN_COLORS) {
+    if (counts[color] > bestCount) {
+      bestCount = counts[color];
+      bestColor = color;
+    }
+  }
+  return bestColor;
+}
+
+/**
+ * Picks the best legal card for an AFK auto-play turn, preferring normal cards -> action cards -> wilds.
+ * Returns null if the player has no playable card.
+ */
+export function pickAutoPlayCard(
+  room: GameRoom,
+  player: Player,
+): { card: Card; chosenColor?: ActiveColor } | null {
+  const candidates = getLegalCards(room, player);
 
   if (candidates.length === 0) {
     return null;
@@ -301,21 +339,7 @@ export function pickAutoPlayCard(
     return { card: chosen };
   }
 
-  const counts: Record<ActiveColor, number> = { red: 0, yellow: 0, green: 0, blue: 0 };
-  for (const c of player.hand) {
-    if (c.id !== chosen.id && c.color !== 'wild') {
-      counts[c.color]++;
-    }
-  }
-  let bestColor: ActiveColor = 'red';
-  let bestCount = -1;
-  for (const color of MAIN_COLORS) {
-    if (counts[color] > bestCount) {
-      bestCount = counts[color];
-      bestColor = color;
-    }
-  }
-  return { card: chosen, chosenColor: bestColor };
+  return { card: chosen, chosenColor: pickDominantColor(player.hand, chosen.id) };
 }
 
 /**
@@ -455,7 +479,12 @@ export function createRoom(
 /**
  * Adds a player to a LOBBY room.
  */
-export function joinRoom(room: GameRoom, playerJid: string, playerName: string): GameRoom {
+export function joinRoom(
+  room: GameRoom,
+  playerJid: string,
+  playerName: string,
+  isBot = false,
+): GameRoom {
   if (room.status !== 'LOBBY') {
     throw new UnoEngineError('ROOM_NOT_LOBBY');
   }
@@ -472,6 +501,7 @@ export function joinRoom(room: GameRoom, playerJid: string, playerName: string):
     name: playerName,
     hand: [],
     calledUno: false,
+    ...(isBot ? { isBot: true } : {}),
   });
   nextRoom.updatedAt = Date.now();
   return nextRoom;
@@ -492,7 +522,8 @@ export function leaveRoom(room: GameRoom, playerJid: string): GameRoom {
   const nextRoom = cloneRoom(room);
   nextRoom.players.splice(idx, 1);
   if (nextRoom.hostJid === playerJid && nextRoom.players.length > 0) {
-    nextRoom.hostJid = nextRoom.players[0].jid;
+    const nextHost = nextRoom.players.find((p) => !isBotPlayer(p)) ?? nextRoom.players[0];
+    nextRoom.hostJid = nextHost.jid;
   }
   nextRoom.updatedAt = Date.now();
   return nextRoom;

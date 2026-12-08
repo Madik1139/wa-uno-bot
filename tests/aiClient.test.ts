@@ -1,7 +1,20 @@
-import { describe, expect, it, vi } from 'vitest';
-import { GeminiAiClient } from '../src/adapter/aiClient.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  DEFAULT_FALLBACK_MODELS,
+  GeminiAiClient,
+  parseFallbackModels,
+} from '../src/adapter/aiClient.js';
 
 describe('GeminiAiClient', () => {
+  const originalFallbackEnv = process.env.GEMINI_FALLBACK_MODELS;
+
+  afterEach(() => {
+    if (originalFallbackEnv === undefined) {
+      delete process.env.GEMINI_FALLBACK_MODELS;
+    } else {
+      process.env.GEMINI_FALLBACK_MODELS = originalFallbackEnv;
+    }
+  });
   it('throws when apiKey is empty', () => {
     expect(() => new GeminiAiClient({ apiKey: '   ' })).toThrow('GEMINI_API_KEY is required');
   });
@@ -124,5 +137,155 @@ describe('GeminiAiClient', () => {
       contents: Array<{ role: string; parts: Array<{ text: string }> }>;
     };
     expect(thirdBody.contents).toHaveLength(1);
+  });
+
+  it('injects UNO context into systemInstruction and supports comment() & chooseUnoMove()', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: 'Sekarang giliran Budi!' }] } }],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: 'Waduh +4 langsung bikin panik! 🔥' }] } }],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: '2 blue' }] } }],
+          }),
+          { status: 200 },
+        ),
+      );
+
+    const client = new GeminiAiClient({
+      apiKey: 'test-key',
+      fetchImpl: fetchMock,
+    });
+
+    const ans = await client.ask('giliran siapa?', 'Andi', {
+      sessionKey: 'g1@g.us',
+      context: '[KONTEKS GAME UNO SAAT INI]\nGiliran sekarang: Budi',
+    });
+    expect(ans).toBe('Sekarang giliran Budi!');
+    const askBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)) as {
+      systemInstruction: { parts: Array<{ text: string }> };
+    };
+    expect(askBody.systemInstruction.parts[0].text).toContain('Giliran sekarang: Budi');
+
+    const comment = await client.comment('Andi main Wild +4!');
+    expect(comment).toContain('+4');
+
+    const move = await client.chooseUnoMove('1. Merah 5\n2. Wild');
+    expect(move).toBe('2 blue');
+  });
+
+  it('uses valid free-tier DEFAULT_FALLBACK_MODELS and supports GEMINI_FALLBACK_MODELS env', async () => {
+    expect(DEFAULT_FALLBACK_MODELS).toEqual([
+      'gemini-2.5-flash-lite',
+      'gemini-2.5-flash',
+      'gemini-2.0-flash-lite',
+    ]);
+    expect(DEFAULT_FALLBACK_MODELS).not.toContain('gemini-3.5-flash-lite');
+    expect(DEFAULT_FALLBACK_MODELS).not.toContain('gemini-3.8-flash');
+
+    const defaultClient = new GeminiAiClient({ apiKey: 'test-key' });
+    expect(defaultClient.getModels()).toEqual([
+      'gemini-flash-lite-latest',
+      'gemini-2.5-flash-lite',
+      'gemini-2.5-flash',
+      'gemini-2.0-flash-lite',
+    ]);
+
+    expect(parseFallbackModels('  model-a , , model-b  ')).toEqual(['model-a', 'model-b']);
+    expect(parseFallbackModels('   ')).toBeUndefined();
+
+    process.env.GEMINI_FALLBACK_MODELS = 'gemini-2.5-flash, gemini-2.0-flash';
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('rate limit', { status: 429 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: 'Berhasil dari env fallback' }] } }],
+          }),
+          { status: 200 },
+        ),
+      );
+
+    const envClient = new GeminiAiClient({
+      apiKey: 'test-key',
+      model: 'gemini-flash-lite-latest',
+      fetchImpl: fetchMock,
+    });
+    expect(envClient.getModels()).toEqual([
+      'gemini-flash-lite-latest',
+      'gemini-2.5-flash',
+      'gemini-2.0-flash',
+    ]);
+
+    await expect(envClient.ask('halo', 'Andi')).resolves.toBe('Berhasil dari env fallback');
+    expect(String(fetchMock.mock.calls[1][0])).toContain('/models/gemini-2.5-flash:generateContent');
+  });
+
+  it('supports recapGame(), suggestUnoMove(), and parseLobbyCommand()', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [
+              { content: { parts: [{ text: 'Selamat Andi! Budi betah pegang 9 kartu nih.' }] } },
+            ],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [
+              { content: { parts: [{ text: 'Mainkan [.1] Merah 7 untuk menyamakan warna.' }] } },
+            ],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [
+              { content: { parts: [{ text: '{"preset":"seru","addBot":2}' }] } },
+            ],
+          }),
+          { status: 200 },
+        ),
+      );
+
+    const client = new GeminiAiClient({
+      apiKey: 'test-key',
+      fetchImpl: fetchMock,
+    });
+
+    const recap = await client.recapGame('Pemenang: Andi\nTerbanyak: Budi (9 kartu)');
+    expect(recap).toContain('Andi');
+
+    const hint = await client.suggestUnoMove('Kartu legal: [.1] Merah 7');
+    expect(hint).toContain('[.1]');
+
+    const lobbyJson = await client.parseLobbyCommand(
+      'bikin aturan seru terus tambah 2 bot',
+      'Status meja: LOBBY',
+    );
+    expect(lobbyJson).toBe('{"preset":"seru","addBot":2}');
   });
 });

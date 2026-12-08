@@ -1,7 +1,7 @@
 # 01 - Product Requirements Document (PRD)
 
 ## 1. Ringkasan Produk
-**WA-UNO Bot** adalah bot wasit otomatis berbasis WhatsApp yang memfasilitasi permainan kartu UNO *multiplayer* (2–10 pemain) di dalam Grup WhatsApp, dengan distribusi kartu rahasia masing-masing pemain melalui pesan pribadi (*Direct Message* / DM).
+**WA-UNO Bot (WA Game Bot)** adalah bot wasit & asisten AI berbasis WhatsApp yang memfasilitasi permainan kartu **UNO** *multiplayer* (2–10 pemain) beserta 5 modul game tambahan (**Domino/Gaple**, **Remi Cangkulan**, **Kuis Trivia**, **Tebak Kata / 20 Pertanyaan**, dan **Undercover**) dengan aturan *1 chat = 1 sesi game aktif* serta distribusi kartu/peran rahasia melalui pesan pribadi (*Direct Message* / DM).
 
 ## 2. Target Pengguna & Peran
 - **Host Room:** Pemain yang membuka lobi permainan di grup (`.uno`) dan memulai pertandingan (`.start`).
@@ -34,5 +34,13 @@
 | `.draw` | Grup | Pemain giliran | Mengambil 1 kartu dari dek jika tidak ada kartu yang bisa dimainkan. |
 | `.uno!` | Grup | Pemain sisa 1 kartu | Deklarasi kartu sisa satu agar terhindar dari penalti `.catch`. |
 | `.catch` | Grup | Pemain lain | Menangkap pemain yang sisa 1 kartu tetapi belum mengetik `.uno!` (+2 kartu). |
-| `.hand` | Grup / DM | Pemain aktif | Meminta bot mengirim ulang daftar kartu terbaru ke DM pemain. |
+| `.hand` | Grup / DM | Pemain aktif | Meminta bot mengirim ulang daftar kartu/batu terbaru ke DM pemain. |
 | `.stop` | Grup | Host / Admin Grup | Menghentikan paksa sesi permainan dan membersihkan memori room. |
+| `.rule [opsi]` | Grup | Host / Pemain | Mengatur aturan kustom meja (misal `.rule standar`, `.rule seru`, `.rule lanjut`, atau aturan game lain). |
+| `.addbot [n]` / `.delbot` | Grup | Host / Pemain | Menambah atau menghapus pemain Bot AI di lobi. |
+| `.hint` / `.saran` | Grup / DM | Pemain aktif | Meminta saran langkah terbaik (UNO di DM atau Tebak Kata). |
+| `.rank [game]` | Grup / DM | Semua pengguna | Melihat statistik & peringkat pribadi per game. |
+| `.leaderboard [game\|all]` | Grup / DM | Semua pengguna | Menampilkan Top 10 pemain per game atau gabungan (`.lb all`). |
+| `.ai <pertanyaan>` | Grup / DM | Semua pengguna | Bertanya ke asisten AI Gemini (`.ai reset` untuk menghapus memori chat). |
+| `.help [game]` | Grup / DM | Semua pengguna | Menampilkan panduan utama atau panduan detail per game. |
+| `.domino`, `.cangkulan`, `.kuis`, `.tebakkata`, `.undercover` | Grup (dan DM untuk Kuis/Tebak Kata) | Semua pengguna | Membuka sesi modul game tambahan sesuai aturan *1 chat = 1 sesi aktif*. |

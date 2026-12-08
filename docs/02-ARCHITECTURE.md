@@ -10,32 +10,36 @@ flowchart TB
         WADM["Chat Pribadi / DM (Kartu Rahasia)"]
     end
 
-    subgraph Adapter["1. Transport & Queue Layer"]
+    subgraph Adapter["1. Transport, AI & Queue Layer"]
         Baileys["Baileys WebSocket Client"]
         Parser["Command Parser & JID/LID Normalizer"]
+        AIClient["Gemini AI Client (Memory & Cooldown)"]
         OutQueue["Outgoing Message Queue (p-queue + Jitter)"]
     end
 
-    subgraph Domain["2. Session & Core Game Engine"]
-        Router["Session Router & Per-Room Mutex"]
-        Engine["Pure UNO State Machine (108 Cards)"]
+    subgraph Domain["2. Multi-Game Router & Pure Engines"]
+        Router["UnoBotController & GameRegistry (1 Chat = 1 Game)"]
+        UnoEngine["Pure UNO Engine (108 Cards)"]
+        GameMods["Game Modules (Domino, Cangkulan, Trivia, 20Q, Undercover)"]
         Timer["Turn Watchdog Timer (45s AFK Handler)"]
     end
 
     subgraph Storage["3. State & Asset Layer"]
-        MemStore["In-Memory Room Map (TTL Cleanup)"]
-        DB["SQLite (Stats & Leaderboard)"]
+        MemStore["RoomStore & SessionStore (Mutex + TTL)"]
+        DB["SQLite (Stats, Leaderboard & Group Rules)"]
         Assets["WebP Sticker Buffer Cache (108 Files)"]
     end
 
     WAGroup <--> Baileys
     WADM <--> Baileys
     Baileys --> Parser --> Router
-    Router <--> Engine
+    Router <--> AIClient
+    Router <--> UnoEngine
+    Router <--> GameMods
     Router <--> Timer
     Router <--> MemStore
-    Engine --> DB
-    Engine --> OutQueue
+    Router --> DB
+    Router --> OutQueue
     Assets --> OutQueue
     OutQueue --> Baileys
 ```

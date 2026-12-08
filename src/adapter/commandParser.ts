@@ -1,4 +1,4 @@
-import type { ActiveColor, Card, CardValue } from '../types/game.js';
+import type { ActiveColor, Card, CardValue, RoomRules } from '../types/game.js';
 
 export const DEFAULT_INCOMING_COOLDOWN_MS = 1500;
 export const MAX_COMMAND_LENGTH = 64;
@@ -27,10 +27,13 @@ export type ParsedCommand =
   | { type: 'catch' }
   | { type: 'hand' }
   | { type: 'stop' }
-  | { type: 'rank' }
-  | { type: 'leaderboard' }
-  | { type: 'help' }
-  | { type: 'rule'; action?: string; value?: string }
+  | { type: 'rank'; target?: string }
+  | { type: 'leaderboard'; target?: string }
+  | { type: 'help'; target?: string }
+  | { type: 'rule'; action?: string; value?: string; args?: string[] }
+  | { type: 'addbot'; count: number }
+  | { type: 'delbot' }
+  | { type: 'hint' }
   | { type: 'ai'; prompt: string }
   | { type: 'ai_empty' }
   | { type: 'play'; args: PlayCommandArgs }
@@ -125,6 +128,17 @@ export function parseCommand(
     case 'join':
     case 'j':
       return { type: 'join' };
+    case 'addbot':
+    case 'joinbot':
+    case 'bot': {
+      const parsed = parts[1] ? Number(parts[1]) : 1;
+      const count = Number.isInteger(parsed) && parsed >= 1 ? Math.min(parsed, 3) : 1;
+      return { type: 'addbot', count };
+    }
+    case 'delbot':
+    case 'removebot':
+    case 'kickbot':
+      return { type: 'delbot' };
     case 'leave':
       return { type: 'leave' };
     case 'start':
@@ -154,24 +168,36 @@ export function parseCommand(
     case 'stop':
       return { type: 'stop' };
     case 'rank':
-      return { type: 'rank' };
+      return parts[1] ? { type: 'rank', target: parts[1] } : { type: 'rank' };
     case 'leaderboard':
     case 'lb':
     case 'top':
-      return { type: 'leaderboard' };
+      return parts[1]
+        ? { type: 'leaderboard', target: parts[1] }
+        : { type: 'leaderboard' };
     case 'help':
     case 'menu':
     case 'bantuan':
     case 'perintah':
-      return { type: 'help' };
+      return parts[1] ? { type: 'help', target: parts[1] } : { type: 'help' };
+    case 'hint':
+    case 'saran':
+      return { type: 'hint' };
     case 'rule':
     case 'rules':
     case 'aturan':
-      return {
-        type: 'rule',
-        action: parts[1],
-        value: parts[2],
-      };
+      return parts.length > 3
+        ? {
+            type: 'rule',
+            action: parts[1],
+            value: parts[2],
+            args: parts.slice(1),
+          }
+        : {
+            type: 'rule',
+            action: parts[1],
+            value: parts[2],
+          };
     case 'play':
     case 'p': {
       const arg1 = parts[1];
@@ -388,6 +414,161 @@ const DM_GREETINGS = new Set([
   'bot',
   'uno',
 ]);
+
+export interface ValidatedLobbyAction {
+  preset?: 'standar' | 'seru';
+  rules?: Partial<RoomRules>;
+  addBot?: number;
+  delBot?: number;
+}
+
+export type LobbyActionParseResult =
+  | { ok: true; action: ValidatedLobbyAction }
+  | { ok: false; errorCode?: 'INVALID_RULE_VALUE' };
+
+const BOOLEAN_RULE_KEYS: ReadonlyArray<
+  keyof Pick<
+    RoomRules,
+    | 'allowStacking'
+    | 'allowCombo'
+    | 'zeroRotate'
+    | 'sevenSwap'
+    | 'drawUntilPlayable'
+    | 'continueAfterWin'
+  >
+> = [
+  'allowStacking',
+  'allowCombo',
+  'zeroRotate',
+  'sevenSwap',
+  'drawUntilPlayable',
+  'continueAfterWin',
+];
+
+/**
+ * Checks whether a natural @mention message in LOBBY looks like a rule or bot management instruction.
+ */
+export function looksLikeLobbyInstruction(text: string): boolean {
+  const cleaned = text.trim();
+  if (cleaned.length < 4) return false;
+
+  const hasImperative =
+    /\b(bikin|buat|ubah|ganti|atur|set|pasang|pakai|pake|aktifkan|aktifin|nyalakan|nyalain|hidupkan|matikan|matiin|nonaktifkan|tambah|tambahkan|nambah|masukin|masuk|add|kurang|kurangi|hapus|buang|keluar|keluarin|kick|del|remove|panggil|ajak)\b/i.test(
+      cleaned,
+    );
+  const startsAsQuestion =
+    /^(apa|apakah|bagaimana|gimana|berapa|kenapa|mengapa|siapa|kapan|dimana|jelaskan|ceritakan)\b/i.test(
+      cleaned,
+    );
+
+  if (startsAsQuestion && !hasImperative) {
+    return false;
+  }
+
+  if (/\b(addbot|delbot|removebot|kickbot|joinbot)\b/i.test(cleaned)) {
+    return true;
+  }
+
+  const mentionsBot = /\b(bot|ai)\b/i.test(cleaned);
+  const hasBotVerb =
+    /\b(tambah|tambahkan|nambah|masukin|masuk|add|kurang|kurangi|hapus|buang|keluar|keluarin|kick|del|remove|panggil|ajak)\b/i.test(
+      cleaned,
+    );
+  if (mentionsBot && hasBotVerb) {
+    return true;
+  }
+
+  const mentionsRuleTopic =
+    /\b(aturan|rule|rules|preset|mode|stack|stacking|tumpuk|combo|zero|seven|afk|kartu\s+awal|initialhandsize|seru|chaos|standar|klasik|draw\s+until|lanjut)\b/i.test(
+      cleaned,
+    );
+  const hasPresetOrSettingIntent =
+    hasImperative || /\b(seru|chaos|standar|klasik|on|off|auto_play|auto_draw)\b/i.test(cleaned);
+
+  return mentionsRuleTopic && hasPresetOrSettingIntent;
+}
+
+/**
+ * Parses and strictly validates structured lobby JSON returned by AI.
+ */
+export function parseLobbyActionResponse(raw: string): LobbyActionParseResult {
+  const stripped = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const start = stripped.indexOf('{');
+  const end = stripped.lastIndexOf('}');
+  if (start === -1 || end === -1 || end < start) {
+    return { ok: false };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stripped.slice(start, end + 1));
+  } catch {
+    return { ok: false };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false };
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const action: ValidatedLobbyAction = {};
+
+  if (typeof obj.preset === 'string') {
+    const presetLower = obj.preset.trim().toLowerCase();
+    if (presetLower === 'standar' || presetLower === 'klasik') {
+      action.preset = 'standar';
+    } else if (presetLower === 'seru' || presetLower === 'chaos') {
+      action.preset = 'seru';
+    }
+  }
+
+  if (obj.rules && typeof obj.rules === 'object' && !Array.isArray(obj.rules)) {
+    const rawRules = obj.rules as Record<string, unknown>;
+    const validatedRules: Partial<RoomRules> = {};
+
+    for (const key of BOOLEAN_RULE_KEYS) {
+      if (typeof rawRules[key] === 'boolean') {
+        validatedRules[key] = rawRules[key];
+      }
+    }
+
+    if (rawRules.afkMode === 'auto_play' || rawRules.afkMode === 'auto_draw') {
+      validatedRules.afkMode = rawRules.afkMode;
+    }
+
+    if (rawRules.initialHandSize !== undefined) {
+      const size = rawRules.initialHandSize;
+      if (typeof size !== 'number' || !Number.isInteger(size) || size < 3 || size > 12) {
+        return { ok: false, errorCode: 'INVALID_RULE_VALUE' };
+      }
+      validatedRules.initialHandSize = size;
+    }
+
+    if (Object.keys(validatedRules).length > 0) {
+      action.rules = validatedRules;
+    }
+  }
+
+  if (typeof obj.addBot === 'number' && Number.isInteger(obj.addBot) && obj.addBot >= 1) {
+    action.addBot = Math.min(obj.addBot, 3);
+  }
+
+  if (obj.delBot === true) {
+    action.delBot = 1;
+  } else if (typeof obj.delBot === 'number' && Number.isInteger(obj.delBot) && obj.delBot >= 1) {
+    action.delBot = Math.min(obj.delBot, 9);
+  }
+
+  if (!action.preset && !action.rules && !action.addBot && !action.delBot) {
+    return { ok: false };
+  }
+
+  return { ok: true, action };
+}
 
 /**
  * Checks whether a non-command DM text is a casual greeting.

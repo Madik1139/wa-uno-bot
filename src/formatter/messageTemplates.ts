@@ -45,7 +45,9 @@ export function formatCardLabel(card: Card): string {
 
 export function formatLobbyMessage(room: GameRoom): string {
   const host = room.players.find((p) => p.jid === room.hostJid) ?? room.players[0];
-  const playerLines = room.players.map((p, idx) => `${idx + 1}. ${p.name}`).join('\n');
+  const playerLines = room.players
+    .map((p, idx) => `${idx + 1}. ${p.isBot ? `🤖 ${p.name}` : p.name}`)
+    .join('\n');
   const rules = getEffectiveRules(room);
   const activeTags = [
     rules.allowStacking ? 'Stack +2/+4' : null,
@@ -63,7 +65,7 @@ export function formatLobbyMessage(room: GameRoom): string {
     playerLines,
     '',
     `⚙️ *Aturan (${rules.initialHandSize} kartu, AFK ${rules.afkMode === 'auto_play' ? 'Auto-Play' : 'Auto-Draw'}):* ${activeTags.join(', ') || 'Standar'}`,
-    'Ketik *.join* untuk ikut bermain (Min. 2 pemain).',
+    'Ketik *.join* untuk ikut bermain, atau *.addbot* untuk tambah lawan Bot AI (Min. 2 pemain).',
     'Ketik *.rule* untuk atur mode permainan, atau *.start* untuk mulai!',
   ].join('\n');
 }
@@ -212,62 +214,71 @@ export function formatErrorMessage(code: string): string {
   }
 }
 
-export function formatPlayerRankMessage(rank: PlayerRankInfo | null, fallbackName: string): string {
+export function formatPlayerRankMessage(
+  rank: PlayerRankInfo | null,
+  fallbackName: string,
+  gameLabel = 'UNO',
+): string {
   if (!rank) {
-    return `📊 *${fallbackName}* belum pernah menyelesaikan pertandingan UNO.`;
+    return `📊 *${fallbackName}* belum pernah menyelesaikan pertandingan ${gameLabel}.`;
   }
   const winRate =
     rank.totalMatches > 0
       ? Math.round((rank.totalWins / rank.totalMatches) * 100)
       : 0;
   return [
-    `🏅 *STATISTIK UNO — ${rank.pushName}*`,
+    `🏅 *STATISTIK ${gameLabel.toUpperCase()} — ${rank.pushName}*`,
     `• Peringkat Global: *#${rank.rank}*`,
     `• Kemenangan: *${rank.totalWins}/${rank.totalMatches}* (${winRate}%)`,
     `• Total Poin: *${rank.totalPoints}*`,
   ].join('\n');
 }
 
-export function formatLeaderboardMessage(entries: PlayerRankInfo[]): string {
+export function formatLeaderboardMessage(
+  entries: PlayerRankInfo[],
+  gameLabel = 'UNO',
+): string {
   if (entries.length === 0) {
-    return '🏆 *LEADERBOARD UNO*\nBelum ada data pertandingan yang tercatat.';
+    return `🏆 *LEADERBOARD ${gameLabel.toUpperCase()}*\nBelum ada data pertandingan yang tercatat.`;
   }
   const lines = entries.map((entry) => {
     const medal =
       entry.rank === 1 ? '🥇' : entry.rank === 2 ? '🥈' : entry.rank === 3 ? '🥉' : `${entry.rank}.`;
     return `${medal} *${entry.pushName}* — ${entry.totalWins} menang (${entry.totalPoints} poin)`;
   });
-  return ['🏆 *LEADERBOARD UNO (TOP 10)*', '', ...lines].join('\n');
+  return [`🏆 *LEADERBOARD ${gameLabel.toUpperCase()} (TOP 10)*`, '', ...lines].join('\n');
 }
 
 export function formatHelpMessage(prefix = process.env.BOT_PREFIX || '.'): string {
   return [
-    '🎴 *PANDUAN PERINTAH WA-UNO BOT*',
+    '🎮 *PANDUAN PERINTAH WA GAME BOT*',
     '',
-    '📌 *Lobi & Meja (Di Grup):*',
-    `• \`${prefix}uno\` — Buka meja permainan baru`,
-    `• \`${prefix}join\` (\`${prefix}j\`) — Gabung ke meja (2–10 pemain)`,
+    '🕹️ *Daftar Permainan Tersedia (6 Game):*',
+    `• \`${prefix}uno\` — UNO (Grup, 2–10 pemain) — detail: \`${prefix}help uno\``,
+    `• \`${prefix}domino\` (\`${prefix}gaple\`) — Domino Gaple (Grup, 2–4 pemain) — detail: \`${prefix}help domino\``,
+    `• \`${prefix}cangkulan [5-7]\` (\`${prefix}remi\`) — Remi Cangkulan (Grup, 2–6 pemain) — detail: \`${prefix}help cangkulan\``,
+    `• \`${prefix}kuis [topik] [jumlah]\` — Kuis Trivia Topik Bebas (Grup & DM) — detail: \`${prefix}help kuis\``,
+    `• \`${prefix}tebakkata [kategori]\` (\`${prefix}tk\`) — 20 Pertanyaan AI Game Master (Grup & DM) — detail: \`${prefix}help tebakkata\``,
+    `• \`${prefix}undercover [tema]\` (\`${prefix}uc\`) — Undercover / Mr. White (Grup, min 3 pemain) — detail: \`${prefix}help undercover\``,
+    '',
+    '📌 *Perintah Umum Lobi & Game Grup:*',
+    `• \`${prefix}join\` (\`${prefix}j\`) — Gabung ke meja / lobi`,
+    `• \`${prefix}addbot [jumlah]\` (\`${prefix}joinbot\`) / \`${prefix}delbot\` — Tambah / hapus Bot AI`,
     `• \`${prefix}leave\` — Keluar lobi / menyerah saat main`,
-    `• \`${prefix}start\` — Mulai permainan & bagi kartu ke DM`,
-    `• \`${prefix}rule\` — Lihat / ubah aturan meja di lobi`,
-    `• \`${prefix}stop\` — Hentikan game (Host / Admin Grup)`,
+    `• \`${prefix}start\` — Mulai permainan`,
+    `• \`${prefix}stop\` — Hentikan game aktif (Host / Admin Grup)`,
     '',
-    '🃏 *Bermain Cepat Saat Giliran (Di Grup):*',
-    `• \`${prefix}1\`, \`${prefix}2\`, dst. — Mainkan kartu sesuai nomor urut di DM`,
-    `• \`${prefix}2 4\` — Combo! Buang 2+ kartu bernilai sama sekaligus`,
-    `• \`${prefix}kuning 8\` / \`${prefix}8 kuning\` — Mainkan langsung berdasarkan warna & nilai`,
-    `• \`${prefix}wild biru\` / \`${prefix}+4 merah\` — Mainkan Wild / Wild +4 & pilih warna`,
-    `• _Aturan Kartu 0:_ Semua pemain bertukar kartu sesuai arah permainan`,
-    `• \`${prefix}draw\` (\`${prefix}d\`) — Tarik kartu dari dek`,
-    `• \`${prefix}uno!\` (\`${prefix}u\`) — Teriak UNO saat kartu tersisa 1`,
-    `• \`${prefix}catch\` (\`${prefix}c\`) — Tangkap lawan yang lupa teriak UNO (+2 kartu)`,
+    '🃏 *Ringkasan Cepat UNO:*',
+    `• \`${prefix}rule [game]\` — Atur aturan meja (UNO: \`${prefix}rule standar\`/\`seru\`, atau \`${prefix}rule domino|cangkulan|undercover|kuis|tebakkata\`)`,
+    `• \`${prefix}1\`, \`${prefix}2 4\` (combo), \`${prefix}kuning 8\`, \`${prefix}wild biru\`, \`${prefix}draw\` (\`${prefix}d\`), \`${prefix}uno!\` (\`${prefix}u\`), \`${prefix}catch\` (\`${prefix}c\`)`,
     '',
-    '📊 *Info & Statistik (Grup / DM):*',
-    `• \`${prefix}hand\` (\`${prefix}h\`) — Kirim ulang daftar kartumu ke DM`,
-    `• \`${prefix}rank\` — Cek peringkat & poin pribadimu`,
-    `• \`${prefix}leaderboard\` — Lihat Top 10 pemain`,
-    `• \`${prefix}ai <pertanyaan>\` (\`${prefix}tanya\`) — Tanya asisten AI`,
-    `• \`${prefix}help\` / \`${prefix}menu\` — Tampilkan daftar perintah ini`,
+    '📊 *Info, Statistik & AI (Grup / DM):*',
+    `• \`${prefix}hand\` (\`${prefix}h\`) — Kirim ulang kartu/batu di tanganmu ke DM`,
+    `• \`${prefix}hint\` (\`${prefix}saran\`) — Saran langkah terbaik (UNO di DM / Tebak Kata)`,
+    `• \`${prefix}rank [game]\` — Cek peringkat pribadi (\`uno\`, \`domino\`, \`cangkulan\`, \`kuis\`, \`tebakkata\`, \`undercover\`)`,
+    `• \`${prefix}leaderboard [game|all]\` — Top 10 pemain per game atau gabungan (\`${prefix}lb all\`)`,
+    `• \`${prefix}ai <pertanyaan>\` (\`${prefix}tanya\`) — Tanya AI (${prefix}ai reset untuk reset memori)`,
+    `• \`${prefix}help [game]\` / \`${prefix}menu\` — Tampilkan panduan utama atau panduan game spesifik`,
   ].join('\n');
 }
 
@@ -276,12 +287,12 @@ export function formatDmGreetingMessage(
   prefix = process.env.BOT_PREFIX || '.',
 ): string {
   return [
-    `👋 Halo *${senderName}*! Saya *WA-UNO Bot*.`,
+    `👋 Halo *${senderName}*! Saya *WA Game Bot*.`,
     '',
-    'Saya bertugas sebagai wasit game kartu UNO di grup WhatsApp dan mengirimkan kartu rahasiamu lewat DM ini.',
+    'Saya adalah bot multi-game & asisten AI di WhatsApp (UNO, Domino, Remi Cangkulan, Kuis Trivia, Tebak Kata, dan Undercover). Kartu atau peran rahasiamu saat main di grup akan dikirim lewat DM ini.',
     '',
-    `• Ketik \`${prefix}help\` untuk melihat semua perintah`,
-    `• Ketik \`${prefix}uno\` di grup untuk membuka meja permainan`,
+    `• Ketik \`${prefix}help\` untuk melihat semua permainan & perintah`,
+    `• Ketik \`${prefix}kuis\` atau \`${prefix}tebakkata\` di sini untuk main solo, atau buka game ramean di grup!`,
   ].join('\n');
 }
 
@@ -290,10 +301,10 @@ export function formatGroupMentionMessage(
   prefix = process.env.BOT_PREFIX || '.',
 ): string {
   return [
-    `🎴 Halo *${senderName}*! *WA-UNO Bot* siap membantu.`,
+    `🎮 Halo *${senderName}*! *WA Game Bot* siap menemani grup ini.`,
     '',
-    `• Ketik \`${prefix}uno\` untuk membuka meja permainan`,
-    `• Ketik \`${prefix}help\` untuk melihat semua perintah`,
+    `• Mulai main: \`${prefix}uno\`, \`${prefix}domino\`, \`${prefix}cangkulan\`, \`${prefix}undercover\`, \`${prefix}kuis\`, atau \`${prefix}tebakkata\``,
+    `• Ketik \`${prefix}help\` untuk panduan lengkap atau \`${prefix}ai <pertanyaan>\` untuk tanya AI`,
   ].join('\n');
 }
 
@@ -301,11 +312,11 @@ export function formatGroupWelcomeMessage(
   prefix = process.env.BOT_PREFIX || '.',
 ): string {
   return [
-    '🎴 *Halo semuanya! WA-UNO Bot telah bergabung!*',
+    '🎮 *Halo semuanya! WA Game Bot telah bergabung!*',
     '',
-    'Siap main kartu UNO bareng di grup ini? Kartu rahasia akan dikirim lewat DM masing-masing.',
+    'Siap seru-seruan bareng di grup ini? Tersedia 6 game (*UNO*, *Domino*, *Remi Cangkulan*, *Kuis Trivia*, *Tebak Kata*, *Undercover*) plus asisten AI!',
     '',
-    `• Ketik \`${prefix}uno\` untuk membuka meja permainan (2–10 pemain)`,
-    `• Ketik \`${prefix}help\` untuk panduan lengkap perintah`,
+    `• Mulai cepat: \`${prefix}uno\`, \`${prefix}domino\`, \`${prefix}cangkulan\`, \`${prefix}kuis\`, \`${prefix}tebakkata\`, atau \`${prefix}undercover\``,
+    `• Ketik \`${prefix}help\` untuk panduan lengkap semua perintah`,
   ].join('\n');
 }

@@ -10,9 +10,19 @@ QUEUE_MIN_DELAY_MS=450
 QUEUE_MAX_DELAY_MS=850
 INCOMING_COOLDOWN_MS=1500
 ALLOW_STACKING=false
+AFK_MODE=auto_play | auto_draw
 GROUP_ACCESS_MODE=public
 ALLOWED_GROUP_JIDS=
 LOG_LEVEL=info
+GEMINI_API_KEY=
+GEMINI_MODEL=gemini-flash-lite-latest
+GEMINI_FALLBACK_MODELS=gemini-2.5-flash-lite,gemini-2.5-flash,gemini-2.0-flash-lite
+AI_COOLDOWN_MS=8000
+AI_GROUP_COOLDOWN_MS=15000
+AI_DAILY_LIMIT=150
+AI_COMMENTARY=true
+AI_COMMENTARY_COOLDOWN_MS=30000
+BOT_TURN_DELAY_MS=1500
 ```
 
 ## 2. Daftar Periksa Keamanan Sebelum Push ke Git
@@ -30,7 +40,7 @@ Pastikan `.gitignore` mencakup seluruh berkas sensitif berikut:
 ## 4. Menjalankan di Produksi (Linux VPS dengan PM2)
 ```bash
 npm run build
-pm2 start dist/index.js --name "wa-uno-bot" --max-memory-restart 300M
+pm2 start ecosystem.config.cjs
 pm2 save
 pm2 startup
 ```

@@ -60,9 +60,13 @@ describe('Message Templates (docs/06-UX-MESSAGE-TEMPLATES.md)', () => {
     expect(formatErrorMessage('NOT_YOUR_TURN')).toContain('bukan giliranmu');
 
     const helpMsg = formatHelpMessage('.');
-    expect(helpMsg).toContain('PANDUAN PERINTAH WA-UNO BOT');
+    expect(helpMsg).toContain('PANDUAN PERINTAH WA GAME BOT');
     expect(helpMsg).toContain('.uno');
+    expect(helpMsg).toContain('.domino');
+    expect(helpMsg).toContain('.cangkulan');
     expect(helpMsg).toContain('.kuning 8');
+    expect(helpMsg).toContain('.hint');
+    expect(helpMsg).toContain('.saran');
     expect(helpMsg).toContain('.leaderboard');
   });
 });

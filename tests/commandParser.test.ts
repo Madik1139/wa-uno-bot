@@ -3,8 +3,10 @@ import {
   IncomingRateLimiter,
   isDmGreeting,
   isGroupAllowed,
+  looksLikeLobbyInstruction,
   normalizePlayerJid,
   parseCommand,
+  parseLobbyActionResponse,
 } from '../src/adapter/commandParser.js';
 
 describe('CommandParser & Security Specs (docs/10-SECURITY-ABUSE.md)', () => {
@@ -121,6 +123,13 @@ describe('CommandParser & Security Specs (docs/10-SECURITY-ABUSE.md)', () => {
       action: 'cards',
       value: '5',
     });
+    expect(parseCommand('.addbot')).toEqual({ type: 'addbot', count: 1 });
+    expect(parseCommand('.joinbot 2')).toEqual({ type: 'addbot', count: 2 });
+    expect(parseCommand('.bot 9')).toEqual({ type: 'addbot', count: 3 });
+    expect(parseCommand('.delbot')).toEqual({ type: 'delbot' });
+    expect(parseCommand('.removebot')).toEqual({ type: 'delbot' });
+    expect(parseCommand('.hint')).toEqual({ type: 'hint' });
+    expect(parseCommand('.saran')).toEqual({ type: 'hint' });
   });
 
   it('enforces 1500ms per-user cooldown', () => {
@@ -154,5 +163,52 @@ describe('CommandParser & Security Specs (docs/10-SECURITY-ABUSE.md)', () => {
     expect(isDmGreeting('hai bot')).toBe(true);
     expect(isDmGreeting('.help')).toBe(false);
     expect(isDmGreeting('pesan biasa yang panjang tentang hal lain')).toBe(false);
+  });
+
+  it('detects natural lobby instructions vs regular questions', () => {
+    expect(looksLikeLobbyInstruction('bikin aturan seru terus tambah 2 bot')).toBe(true);
+    expect(looksLikeLobbyInstruction('tambah 1 bot')).toBe(true);
+    expect(looksLikeLobbyInstruction('hapus bot nya dong')).toBe(true);
+    expect(looksLikeLobbyInstruction('ubah kartu awal jadi 5 dan nyalain stack')).toBe(true);
+    expect(looksLikeLobbyInstruction('mode standar aja')).toBe(true);
+
+    expect(looksLikeLobbyInstruction('halo')).toBe(false);
+    expect(looksLikeLobbyInstruction('cara main uno gimana?')).toBe(false);
+    expect(looksLikeLobbyInstruction('berapa kartu awal standar?')).toBe(false);
+    expect(looksLikeLobbyInstruction('siapa penemu lampu pijar?')).toBe(false);
+  });
+
+  it('strictly validates structured AI lobby action JSON', () => {
+    expect(
+      parseLobbyActionResponse('```json\n{"preset":"seru","addBot":2}\n```'),
+    ).toEqual({
+      ok: true,
+      action: { preset: 'seru', addBot: 2 },
+    });
+
+    expect(
+      parseLobbyActionResponse(
+        '{"preset":"klasik","rules":{"allowStacking":true,"initialHandSize":5,"unknownField":123},"addBot":99,"delBot":true}',
+      ),
+    ).toEqual({
+      ok: true,
+      action: {
+        preset: 'standar',
+        rules: { allowStacking: true, initialHandSize: 5 },
+        addBot: 3,
+        delBot: 1,
+      },
+    });
+
+    expect(
+      parseLobbyActionResponse('{"rules":{"initialHandSize":20}}'),
+    ).toEqual({
+      ok: false,
+      errorCode: 'INVALID_RULE_VALUE',
+    });
+
+    expect(parseLobbyActionResponse('{}')).toEqual({ ok: false });
+    expect(parseLobbyActionResponse('bukan json')).toEqual({ ok: false });
+    expect(parseLobbyActionResponse('{"rules":{"allowStacking":"yes"}}')).toEqual({ ok: false });
   });
 });

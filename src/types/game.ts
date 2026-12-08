@@ -18,6 +18,7 @@ export interface Player {
   name: string;
   hand: Card[];
   calledUno: boolean;
+  isBot?: boolean;
 }
 
 export interface RoomRules {
