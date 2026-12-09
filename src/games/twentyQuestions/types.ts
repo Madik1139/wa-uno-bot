@@ -32,7 +32,7 @@ export interface TwentyQuestionsSession {
   questionsAsked: QuestionLogEntry[];
   hintsUsed: number;
   participants: Record<string, string>; // jid -> name
-  status: 'PLAYING' | 'FINISHED';
+  status: 'PREPARING' | 'PLAYING' | 'FINISHED';
   rules?: TwentyQuestionsRules;
   isProcessing: boolean;
   startedAt: number;

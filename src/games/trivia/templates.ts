@@ -1,4 +1,4 @@
-import { getTriviaStandings } from './engine.js';
+import { getTriviaStandings, TRIVIA_CORRECT_POINTS } from './engine.js';
 import type { TriviaQuestion, TriviaRules, TriviaSession } from './types.js';
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'] as const;
@@ -58,7 +58,7 @@ export function formatTriviaTimeoutMessage(
     reason === 'skip'
       ? '⏭️ *Soal dilewati!*'
       : correctNames.length > 0
-        ? `⌛ *Waktu habis!* Penjawab benar: *${correctNames.join(', ')}* (+100 poin)`
+        ? `⌛ *Waktu habis!* Penjawab benar: *${correctNames.join(', ')}* (+${TRIVIA_CORRECT_POINTS} poin)`
         : '⌛ *Waktu habis!* Belum ada yang menjawab benar.';
   const lines = [
     header,

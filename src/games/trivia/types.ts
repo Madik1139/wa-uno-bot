@@ -33,7 +33,7 @@ export interface TriviaSession {
   answeredJids: string[];
   roundCorrectNames?: string[];
   scores: Record<string, TriviaPlayerScore>;
-  status: 'PLAYING' | 'BETWEEN_QUESTIONS' | 'FINISHED';
+  status: 'PREPARING' | 'PLAYING' | 'BETWEEN_QUESTIONS' | 'FINISHED';
   rules?: TriviaRules;
   isProcessing: boolean;
   startedAt: number;

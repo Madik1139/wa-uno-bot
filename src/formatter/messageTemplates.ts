@@ -1,3 +1,4 @@
+import { formatMention } from '../core/botIdentity.js';
 import { getActiveColor, getEffectiveRules } from '../engine/unoEngine.js';
 import type { PlayerRankInfo } from '../store/statsRepository.js';
 import type { Card, CardColor, CardValue, GameRoom, Player } from '../types/game.js';
@@ -43,7 +44,10 @@ export function formatCardLabel(card: Card): string {
   return `${COLOR_LABEL[card.color]} ${formatValueLabel(card.value)}`;
 }
 
-export function formatLobbyMessage(room: GameRoom): string {
+export function formatLobbyMessage(
+  room: GameRoom,
+  prefix = process.env.BOT_PREFIX || '.',
+): string {
   const host = room.players.find((p) => p.jid === room.hostJid) ?? room.players[0];
   const playerLines = room.players
     .map((p, idx) => `${idx + 1}. ${p.isBot ? `🤖 ${p.name}` : p.name}`)
@@ -60,13 +64,13 @@ export function formatLobbyMessage(room: GameRoom): string {
 
   return [
     '🎴 *MEJA UNO DIBUKA!*',
-    `Host: @${host.name}`,
+    `Host: ${formatMention(host.jid, host.name, host.isBot)}`,
     `Pemain (${room.players.length}/10):`,
     playerLines,
     '',
     `⚙️ *Aturan (${rules.initialHandSize} kartu, AFK ${rules.afkMode === 'auto_play' ? 'Auto-Play' : 'Auto-Draw'}):* ${activeTags.join(', ') || 'Standar'}`,
-    'Ketik *.join* untuk ikut bermain, atau *.addbot* untuk tambah lawan Bot AI (Min. 2 pemain).',
-    'Ketik *.rule* untuk atur mode permainan, atau *.start* untuk mulai!',
+    `Ketik *${prefix}join* untuk ikut bermain, atau *${prefix}addbot* untuk tambah lawan Bot AI (Min. 2 pemain).`,
+    `Ketik *${prefix}rule* untuk atur mode permainan, atau *${prefix}start* untuk mulai!`,
   ].join('\n');
 }
 
@@ -91,17 +95,24 @@ export function formatRoomRulesMessage(
   ].join('\n');
 }
 
-export function formatTurnMessage(room: GameRoom, topCard: Card): string {
+export function formatTurnMessage(
+  room: GameRoom,
+  topCard: Card,
+  prefix = process.env.BOT_PREFIX || '.',
+): string {
   const activeColor = getActiveColor(topCard);
   const colorEmoji = COLOR_EMOJI[activeColor];
   const cardLabel = formatCardLabel(topCard);
   const directionText = room.direction === 1 ? 'Searah Jarum Jam ↻' : 'Berlawanan Arah ↺';
   const nextPlayer = room.players[room.turnIndex];
+  const turnTimeoutSec = Math.round(
+    (Number(process.env.TURN_TIMEOUT_MS) || 45_000) / 1000,
+  );
 
   const lines = [
     `🎯 *Kartu Aktif:* ${colorEmoji} *${cardLabel}*`,
     `🔄 *Arah:* ${directionText}`,
-    `👉 *Giliran:* @${nextPlayer.name} (${nextPlayer.hand.length} kartu)`,
+    `👉 *Giliran:* ${formatMention(nextPlayer.jid, nextPlayer.name, nextPlayer.isBot)} (${nextPlayer.hand.length} kartu)`,
   ];
 
   if (room.pendingDrawStack > 0) {
@@ -109,12 +120,12 @@ export function formatTurnMessage(room: GameRoom, topCard: Card): string {
     lines.push(
       '',
       `⚡ *TUMPUKAN HUKUMAN: +${room.pendingDrawStack} KARTU!*`,
-      `_Balas dengan kartu ${stackOptions} untuk menumpuk, atau ketik \`.d\` untuk menarik ${room.pendingDrawStack} kartu!_`,
+      `_Balas dengan kartu ${stackOptions} untuk menumpuk, atau ketik \`${prefix}d\` untuk menarik ${room.pendingDrawStack} kartu!_`,
     );
   } else {
     lines.push(
       '',
-      '_Ketik `.1`, `.kuning 8`, `.8 kuning`, `.wild biru`, atau `.d` (.draw) — 45 detik_',
+      `_Ketik \`${prefix}1\`, \`${prefix}kuning 8\`, \`${prefix}8 kuning\`, \`${prefix}wild biru\`, atau \`${prefix}d\` (${prefix}draw) — ${turnTimeoutSec} detik_`,
     );
   }
 
@@ -122,10 +133,14 @@ export function formatTurnMessage(room: GameRoom, topCard: Card): string {
 }
 
 export function formatOneCardWarning(player: Player): string {
-  return `⚠️ @${player.name} tinggal memiliki *1 KARTU*!`;
+  return `⚠️ ${formatMention(player.jid, player.name, player.isBot)} tinggal memiliki *1 KARTU*!`;
 }
 
-export function formatWinnerMessage(room: GameRoom, winner: Player): string {
+export function formatWinnerMessage(
+  room: GameRoom,
+  winner: Player,
+  prefix = process.env.BOT_PREFIX || '.',
+): string {
   const finishers = room.finishedPlayers ?? [winner];
   const podiumLines =
     finishers.length > 1
@@ -144,21 +159,29 @@ export function formatWinnerMessage(room: GameRoom, winner: Player): string {
     .map((p) => `- ${p.name}: ${p.hand.length} kartu`)
     .join('\n');
 
+  const winnerTag = winner.isBot
+    ? `*${winner.name}*`
+    : `*${winner.name}* (${formatMention(winner.jid, winner.name, false)})`;
+
   return [
     '🏆 *PERMAINAN SELESAI!*',
-    `Selamat kepada *@${winner.name}* sebagai juara #1!`,
+    `Selamat kepada ${winnerTag} sebagai juara #1!`,
     '',
     ...podiumLines,
     '📊 *Sisa Kartu Pemain Lain:*',
     remainingHandsList || '- Tidak ada',
     '',
-    'Ketik *.uno* untuk membuka ronde baru.',
+    `Ketik *${prefix}uno* untuk membuka ronde baru.`,
   ].join('\n');
 }
 
-export function formatHandDmMessage(groupName: string, hand: Card[]): string {
+export function formatHandDmMessage(
+  groupName: string,
+  hand: Card[],
+  prefix = process.env.BOT_PREFIX || '.',
+): string {
   const formattedCardList = hand
-    .map((card, idx) => `[.${idx + 1}] ${COLOR_EMOJI[card.color]} ${formatCardLabel(card)}`)
+    .map((card, idx) => `[${prefix}${idx + 1}] ${COLOR_EMOJI[card.color]} ${formatCardLabel(card)}`)
     .join('\n');
 
   return [
@@ -167,11 +190,14 @@ export function formatHandDmMessage(groupName: string, hand: Card[]): string {
     '',
     formattedCardList || '_(Kosong)_',
     '',
-    '💡 *Cara main cepat di grup:* ketik kode di depan kartu (`.1`) atau langsung warna & nilainya (`.kuning 8`, `.8 kuning`, `.wild biru`).',
+    `💡 *Cara main cepat di grup:* ketik kode di depan kartu (\`${prefix}1\`) atau langsung warna & nilainya (\`${prefix}kuning 8\`, \`${prefix}8 kuning\`, \`${prefix}wild biru\`).`,
   ].join('\n');
 }
 
-export function formatErrorMessage(code: string): string {
+export function formatErrorMessage(
+  code: string,
+  prefix = process.env.BOT_PREFIX || '.',
+): string {
   switch (code) {
     case 'INVALID_CARD_MATCH':
       return '❌ Kartu tidak cocok dengan warna atau nilai kartu aktif!';
@@ -180,9 +206,9 @@ export function formatErrorMessage(code: string): string {
     case 'COMBO_DISABLED':
       return '🚫 Aturan *Combo* sedang dimatikan di meja ini.';
     case 'INVALID_RULE_VALUE':
-      return '❓ Nilai aturan tidak valid. Jumlah kartu awal harus antara *3* sampai *12*.';
+      return '❓ Nilai aturan tidak valid. Jumlah kartu awal harus antara *3* sampai *12* (dan total kartu dibagikan maksimal 100).';
     case 'MUST_STACK_OR_DRAW':
-      return '⚡ Ada tumpukan hukuman aktif! Balas dengan kartu `+2` / `+4` yang sah atau ketik `.draw` untuk mengambil kartu.';
+      return `⚡ Ada tumpukan hukuman aktif! Balas dengan kartu \`+2\` / \`+4\` yang sah atau ketik \`${prefix}draw\` untuk mengambil kartu.`;
     case 'NOT_YOUR_TURN':
       return '⏳ Sabar, bukan giliranmu sekarang.';
     case 'CARD_NOT_IN_HAND':
@@ -202,13 +228,13 @@ export function formatErrorMessage(code: string): string {
     case 'PLAYER_NOT_FOUND':
       return 'ℹ️ Kamu belum terdaftar di meja UNO ini.';
     case 'CANNOT_CALL_UNO':
-      return 'ℹ️ Kamu hanya bisa berteriak *.uno!* saat kartu tersisa tepat 1.';
+      return `ℹ️ Kamu hanya bisa berteriak *${prefix}uno!* saat kartu tersisa tepat 1.`;
     case 'NO_CATCHABLE_PLAYER':
-      return 'ℹ️ Tidak ada pemain yang lupa teriak *.uno!* saat ini.';
+      return `ℹ️ Tidak ada pemain yang lupa teriak *${prefix}uno!* saat ini.`;
     case 'ROOM_BUSY':
       return '⏳ Tunggu sebentar, giliran sebelumnya sedang diproses.';
     case 'ROOM_NOT_FOUND':
-      return 'ℹ️ Belum ada meja UNO aktif. Ketik *.uno* untuk membuka meja.';
+      return `ℹ️ Belum ada meja UNO aktif. Ketik *${prefix}uno* untuk membuka meja.`;
     default:
       return `❌ Terjadi kesalahan: ${code}`;
   }
@@ -297,7 +323,7 @@ export function formatHelpMessage(prefix = process.env.BOT_PREFIX || '.'): strin
     `• *${prefix}hint* (${prefix}saran) — Saran langkah (UNO DM / Tebak Kata)`,
     `• *${prefix}rank* [game] — Peringkat global (default) atau per game`,
     `• *${prefix}leaderboard* (${prefix}lb) [game] — Top 10 global (default) atau per game`,
-    `• *${prefix}ai* <tanya> (${prefix}tanya) — Tanya AI, atau *reply langsung* chat bot`,
+    `• *${prefix}ai* <tanya> — Tanya AI, atau *reply langsung* chat bot`,
     `  _(ketik ${prefix}ai reset untuk reset memori)_`,
     `• *${prefix}help* [game] / *${prefix}menu* — Panduan utama atau per game`,
   ].join('\n');

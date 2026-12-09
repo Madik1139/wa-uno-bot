@@ -9,7 +9,7 @@
 ## ADR-002: Penyimpanan State Aktif di Memori (`Map`) + Persistensi SQLite
 - **Status:** Accepted
 - **Konteks:** Setiap giliran UNO membutuhkan pembacaan dan mutasi array kartu dalam hitungan milidetik.
-- **Keputusan:** Menyimpan `GameRoom` aktif pada struktur `Map<string, GameRoom>` di RAM, sementara statistik kemenangan disimpan secara asinkron ke SQLite (`better-sqlite3`).
+- **Keputusan:** Menyimpan `GameRoom` dan sesi game aktif pada struktur `Map` di RAM, sementara statistik kemenangan dan aturan grup disimpan secara sinkron ke SQLite (`better-sqlite3` mode WAL).
 - **Konsekuensi:** Latensi pemrosesan giliran mendekati 0 ms tanpa ketergantungan server Redis eksternal, dengan konsekuensi sesi yang sedang berlangsung akan ter-reset jika proses Node.js di-restart.
 
 ## ADR-003: Pre-Rendered Static WebP Stickers vs Dynamic Canvas Rendering

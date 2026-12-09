@@ -86,10 +86,8 @@ describe('CommandParser & Security Specs (docs/10-SECURITY-ABUSE.md)', () => {
       args: { isWild: false, color: 'green', value: '5' },
     });
     expect(parseCommand('.ai')).toEqual({ type: 'ai_empty' });
-    expect(parseCommand('.tanya apa itu kartu wild dalam permainan uno?')).toEqual({
-      type: 'ai',
-      prompt: 'apa itu kartu wild dalam permainan uno?',
-    });
+    // .tanya is reserved for Tebak Kata / 20 Questions (not global .ai alias)
+    expect(parseCommand('.tanya apa itu kartu wild dalam permainan uno?')).toBeNull();
     const longPrompt = 'a'.repeat(120);
     expect(parseCommand(`.ai ${longPrompt}`)).toEqual({
       type: 'ai',

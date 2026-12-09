@@ -1,3 +1,4 @@
+import { GameRulesCache } from '../../core/rulesCache.js';
 import type { BotIncomingContext, BotServices } from '../../core/botServices.js';
 import type { GameModule } from '../../core/gameModule.js';
 import { SessionStore, SessionStoreError } from '../../core/sessionStore.js';
@@ -64,8 +65,6 @@ export interface UndercoverControllerOptions {
 }
 
 const DEFAULT_LOBBY_TIMEOUT_MS = 5 * 60 * 1000;
-const DEFAULT_CLUE_TIMEOUT_MS = 45_000;
-const DEFAULT_VOTE_TIMEOUT_MS = 45_000;
 const DEFAULT_MR_WHITE_TIMEOUT_MS = 30_000;
 
 /**
@@ -78,7 +77,7 @@ export class UndercoverController implements GameModule {
 
   private readonly services: BotServices;
   private readonly store = new SessionStore<UndercoverSession>();
-  private readonly savedGroupRules = new Map<string, UndercoverRules>();
+  private readonly rulesCache: GameRulesCache<UndercoverRules>;
   private readonly lobbyTimeoutMs: number;
   private readonly clueTimeoutMsOverride?: number;
   private readonly voteTimeoutMsOverride?: number;
@@ -96,22 +95,20 @@ export class UndercoverController implements GameModule {
     this.mrWhiteGuessTimeoutMs =
       options.mrWhiteGuessTimeoutMs ?? DEFAULT_MR_WHITE_TIMEOUT_MS;
     this.rng = options.rng ?? Math.random;
+    this.rulesCache = new GameRulesCache(
+      this.id,
+      DEFAULT_UNDERCOVER_RULES,
+      (base, patch) => getEffectiveUndercoverRules({ rules: { ...base, ...patch } }),
+      () => this.services.stats,
+    );
   }
 
   private getSavedRules(chatJid: string): UndercoverRules {
-    const cached = this.savedGroupRules.get(chatJid);
-    if (cached) return cached;
-    const fromDb = this.services.stats?.getGameRules<UndercoverRules>(chatJid, this.id);
-    const effective = getEffectiveUndercoverRules(fromDb);
-    if (fromDb) {
-      this.savedGroupRules.set(chatJid, effective);
-    }
-    return effective;
+    return this.rulesCache.get(chatJid);
   }
 
   private saveRules(chatJid: string, rules: UndercoverRules): void {
-    this.savedGroupRules.set(chatJid, rules);
-    this.services.stats?.saveGameRules(chatJid, this.id, rules);
+    this.rulesCache.save(chatJid, rules);
   }
 
   hasActiveSession(chatJid: string): boolean {
@@ -141,6 +138,7 @@ export class UndercoverController implements GameModule {
   }
 
   clearAll(): void {
+    this.rulesCache.clear();
     this.store.clearAll();
   }
 
@@ -189,13 +187,21 @@ export class UndercoverController implements GameModule {
 
   private scheduleLobbyTimeout(groupJid: string): void {
     this.store.setTimer(groupJid, 'lobby', this.lobbyTimeoutMs, async () => {
-      const current = this.store.get(groupJid);
-      if (!current || current.phase !== 'LOBBY') return;
-      this.store.delete(groupJid);
-      await this.services.enqueueText(
-        groupJid,
-        '⌛ Lobi Undercover ditutup otomatis karena tidak dimulai dalam 5 menit.',
-      );
+      try {
+        const removed = await this.store.deleteWithLock(
+          groupJid,
+          (s) => s.phase === 'LOBBY',
+        );
+        if (!removed) return;
+        await this.services.enqueueText(
+          groupJid,
+          '⌛ Lobi Undercover ditutup otomatis karena tidak dimulai dalam 5 menit.',
+        );
+      } catch (err) {
+        if (!(err instanceof SessionStoreError)) {
+          this.services.onError?.('undercover.lobbyTimeout', err);
+        }
+      }
     });
   }
 
@@ -413,7 +419,7 @@ export class UndercoverController implements GameModule {
           this.rng,
           this.services.nowFn(),
         );
-        if (resolved.outcome === 'finished') {
+        if (resolved.outcome === 'finished' || resolved.outcome === 'draw_timeout') {
           this.store.delete(groupJid);
         } else {
           this.store.set(groupJid, resolved.session);
@@ -423,6 +429,14 @@ export class UndercoverController implements GameModule {
 
       if (!outcome) return;
       const prefix = this.services.getPrefix();
+
+      if (outcome.outcome === 'draw_timeout') {
+        await this.services.enqueueText(
+          groupJid,
+          '⌛ *Undercover Berakhir Seri!* Terlalu banyak ronde voting tanpa eliminasi (seri/tidak ada suara). Sesi ditutup otomatis.',
+        );
+        return;
+      }
 
       if (outcome.outcome === 'tie') {
         await this.services.enqueueText(
@@ -569,7 +583,8 @@ export class UndercoverController implements GameModule {
   private recordStats(session: UndercoverSession): void {
     if (!this.services.stats || !session.winningFaction) return;
     const humanPlayers = session.players.filter((p) => !p.isBot);
-    if (humanPlayers.length === 0) return;
+    // Prevent solo vs Bot farming from polluting leaderboard
+    if (humanPlayers.length < 2) return;
 
     try {
       this.services.stats.recordMinigameResult({
@@ -640,7 +655,7 @@ export class UndercoverController implements GameModule {
         const player = session.players.find((p) => p.jid === ctx.senderJid)!;
         await this.services.enqueueText(
           ctx.senderJid,
-          formatUndercoverSecretDm(player, groupJid, prefix),
+          formatUndercoverSecretDm(player, session.groupName || groupJid, prefix),
         );
         return true;
       }
@@ -674,6 +689,7 @@ export class UndercoverController implements GameModule {
         this.services.nowFn(),
         this.getSavedRules(groupJid),
       );
+      lobby.groupName = ctx.groupName;
       this.store.set(groupJid, lobby);
       this.scheduleLobbyTimeout(groupJid);
       await this.services.enqueueText(
@@ -735,6 +751,15 @@ export class UndercoverController implements GameModule {
         }
 
         case 'addbot': {
+          const current = this.store.get(groupJid);
+          if (!current) return false;
+          if (current.hostJid !== ctx.senderJid && !ctx.isGroupAdmin) {
+            await this.services.enqueueText(
+              groupJid,
+              '🚫 Hanya Host meja atau Admin Grup yang dapat menambahkan Bot AI.',
+            );
+            return true;
+          }
           const res = await this.store.withLock(groupJid, (session) => {
             const added = addUndercoverBots(
               session,
@@ -754,6 +779,15 @@ export class UndercoverController implements GameModule {
         }
 
         case 'delbot': {
+          const current = this.store.get(groupJid);
+          if (!current) return false;
+          if (current.hostJid !== ctx.senderJid && !ctx.isGroupAdmin) {
+            await this.services.enqueueText(
+              groupJid,
+              '🚫 Hanya Host meja atau Admin Grup yang dapat menghapus Bot AI.',
+            );
+            return true;
+          }
           const res = await this.store.withLock(groupJid, (session) => {
             const removed = removeUndercoverBot(session, this.services.nowFn());
             this.store.set(groupJid, removed.session);
@@ -769,32 +803,43 @@ export class UndercoverController implements GameModule {
         }
 
         case 'start': {
-          const current = this.store.get(groupJid);
-          if (!current || current.phase !== 'LOBBY') {
+          const dealPrep = await this.store.withLock(groupJid, (session) => {
+            if (session.phase !== 'LOBBY') {
+              return { status: 'not_lobby' as const };
+            }
+            if (session.hostJid !== ctx.senderJid && !ctx.isGroupAdmin) {
+              return { status: 'forbidden' as const };
+            }
+            if (session.players.length < UC_MIN_PLAYERS) {
+              throw new UndercoverEngineError('NOT_ENOUGH_PLAYERS');
+            }
+            this.store.clearTimer(groupJid, 'lobby');
+            this.store.set(groupJid, {
+              ...session,
+              phase: 'DEALING',
+              updatedAt: this.services.nowFn(),
+            });
+            return { status: 'ok' as const, theme: session.theme };
+          });
+
+          if (dealPrep.status === 'not_lobby') {
             await this.services.enqueueText(
               groupJid,
               'ℹ️ Permainan Undercover sudah berjalan.',
             );
             return true;
           }
-          if (current.hostJid !== ctx.senderJid && !ctx.isGroupAdmin) {
+          if (dealPrep.status === 'forbidden') {
             await this.services.enqueueText(
               groupJid,
               '⚠️ Hanya host lobi atau admin grup yang bisa memulai Undercover.',
             );
             return true;
           }
-          if (current.players.length < UC_MIN_PLAYERS) {
-            await this.services.enqueueText(
-              groupJid,
-              this.formatEngineError('NOT_ENOUGH_PLAYERS', prefix),
-            );
-            return true;
-          }
 
-          const { pair, source } = await this.fetchWordPair(current.theme);
+          const { pair, source } = await this.fetchWordPair(dealPrep.theme);
           const started = await this.store.withLock(groupJid, (session) => {
-            this.store.clearTimer(groupJid, 'lobby');
+            if (session.phase !== 'DEALING') return null;
             const next = startUndercoverGame(
               session,
               pair,
@@ -802,9 +847,14 @@ export class UndercoverController implements GameModule {
               this.rng,
               this.services.nowFn(),
             );
-            this.store.set(groupJid, next);
+            this.store.set(groupJid, {
+              ...next,
+              phase: 'DEALING',
+            });
             return next;
           });
+
+          if (!started) return true;
 
           const sourceBadge = source === 'ai' ? '✨ AI' : '📚 Lokal';
           await this.services.enqueueText(
@@ -813,6 +863,7 @@ export class UndercoverController implements GameModule {
           );
 
           for (const player of started.players) {
+            if (!this.store.has(groupJid)) return true;
             if (!player.isBot) {
               await this.services.safeEnqueueDm(
                 player.jid,
@@ -822,6 +873,17 @@ export class UndercoverController implements GameModule {
               );
             }
           }
+
+          const ready = await this.store.withLock(groupJid, (session) => {
+            if (session.phase !== 'DEALING') return false;
+            this.store.set(groupJid, {
+              ...session,
+              phase: 'CLUE_PHASE',
+              updatedAt: this.services.nowFn(),
+            });
+            return true;
+          });
+          if (!ready) return true;
 
           await this.promptCurrentClueOrBot(groupJid);
           return true;
@@ -896,19 +958,22 @@ export class UndercoverController implements GameModule {
         }
 
         case 'stop': {
-          const existing = this.store.get(groupJid);
-          if (
-            existing &&
-            ctx.senderJid !== existing.hostJid &&
-            !ctx.isGroupAdmin
-          ) {
+          let forbidden = false;
+          const removed = await this.store.deleteWithLock(groupJid, (existing) => {
+            if (ctx.senderJid !== existing.hostJid && !ctx.isGroupAdmin) {
+              forbidden = true;
+              return false;
+            }
+            return true;
+          });
+          if (forbidden) {
             await this.services.enqueueText(
               groupJid,
               '⚠️ Hanya host atau admin grup yang bisa menghentikan Undercover.',
             );
             return true;
           }
-          this.store.delete(groupJid);
+          if (!removed) return false;
           await this.services.enqueueText(
             groupJid,
             '🛑 Permainan *Undercover* dihentikan.',
@@ -968,6 +1033,12 @@ export class UndercoverController implements GameModule {
         );
         return true;
       }
+    } else if (ctx.isGroup && !ctx.isGroupAdmin) {
+      await this.services.enqueueText(
+        chatJid,
+        '🚫 Hanya Admin Grup yang dapat mengubah aturan default Undercover di grup ini.',
+      );
+      return true;
     }
 
     const key = args[0].toLowerCase();
@@ -1032,16 +1103,42 @@ export class UndercoverController implements GameModule {
       return true;
     }
 
-    this.saveRules(chatJid, nextRules);
     if (session) {
-      await this.store.withLock(chatJid, (s) => {
-        this.store.set(chatJid, {
-          ...s,
-          rules: nextRules!,
-          updatedAt: this.services.nowFn(),
+      let errMsg: string | null = null;
+      try {
+        await this.store.withLock(chatJid, (s) => {
+          if (s.phase !== 'LOBBY') {
+            errMsg =
+              '⚠️ Aturan Undercover hanya bisa diubah sebelum permainan dimulai (saat di lobi).';
+            return;
+          }
+          if (s.hostJid !== ctx.senderJid && !ctx.isGroupAdmin) {
+            errMsg =
+              '🚫 Hanya Host meja atau Admin Grup yang dapat mengubah aturan Undercover.';
+            return;
+          }
+          this.store.set(chatJid, {
+            ...s,
+            rules: nextRules!,
+            updatedAt: this.services.nowFn(),
+          });
         });
-      });
+      } catch (err) {
+        if (err instanceof SessionStoreError && err.code === 'SESSION_BUSY') {
+          await this.services.enqueueText(
+            chatJid,
+            '⏳ Tunggu sebentar, aksi sebelumnya sedang diproses.',
+          );
+          return true;
+        }
+        throw err;
+      }
+      if (errMsg) {
+        await this.services.enqueueText(chatJid, errMsg);
+        return true;
+      }
     }
+    this.saveRules(chatJid, nextRules);
 
     await this.services.enqueueText(
       chatJid,

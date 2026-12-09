@@ -68,6 +68,7 @@ export class StatsRepository {
     }
     this.db = new Database(dbPath);
     this.db.pragma('journal_mode = WAL');
+    this.db.pragma('foreign_keys = ON');
     this.initSchema();
   }
 
@@ -127,6 +128,12 @@ export class StatsRepository {
         updated_at TEXT NOT NULL,
         PRIMARY KEY (chat_jid, game_id)
       );
+
+      CREATE INDEX IF NOT EXISTS idx_minigame_stats_lb
+        ON minigame_stats(game_type, total_wins DESC, total_points DESC, total_matches ASC);
+
+      CREATE INDEX IF NOT EXISTS idx_match_participant_match
+        ON match_participant(match_id);
     `);
   }
 
@@ -426,15 +433,18 @@ export class StatsRepository {
         `
         SELECT
           player_jid AS playerJid,
-          MAX(push_name) AS pushName,
+          SUBSTR(
+            MAX(last_played_at || CHAR(9) || push_name),
+            INSTR(MAX(last_played_at || CHAR(9) || push_name), CHAR(9)) + 1
+          ) AS pushName,
           SUM(total_matches) AS totalMatches,
           SUM(total_wins) AS totalWins,
           SUM(total_points) AS totalPoints
         FROM (
-          SELECT player_jid, push_name, total_matches, total_wins, total_points
+          SELECT player_jid, push_name, total_matches, total_wins, total_points, last_played_at
           FROM player_profile
           UNION ALL
-          SELECT player_jid, push_name, total_matches, total_wins, total_points
+          SELECT player_jid, push_name, total_matches, total_wins, total_points, last_played_at
           FROM minigame_stats
         )
         GROUP BY player_jid
@@ -467,18 +477,22 @@ export class StatsRepository {
         FROM (
           SELECT
             player_jid AS playerJid,
-            MAX(push_name) AS pushName,
+            SUBSTR(
+              MAX(last_played_at || CHAR(9) || push_name),
+              INSTR(MAX(last_played_at || CHAR(9) || push_name), CHAR(9)) + 1
+            ) AS pushName,
             SUM(total_matches) AS totalMatches,
             SUM(total_wins) AS totalWins,
             SUM(total_points) AS totalPoints,
             ROW_NUMBER() OVER (
-              ORDER BY SUM(total_wins) DESC, SUM(total_points) DESC, SUM(total_matches) ASC, MAX(push_name) ASC
+              ORDER BY SUM(total_wins) DESC, SUM(total_points) DESC, SUM(total_matches) ASC,
+              SUBSTR(MAX(last_played_at || CHAR(9) || push_name), INSTR(MAX(last_played_at || CHAR(9) || push_name), CHAR(9)) + 1) ASC
             ) AS rank
           FROM (
-            SELECT player_jid, push_name, total_matches, total_wins, total_points
+            SELECT player_jid, push_name, total_matches, total_wins, total_points, last_played_at
             FROM player_profile
             UNION ALL
-            SELECT player_jid, push_name, total_matches, total_wins, total_points
+            SELECT player_jid, push_name, total_matches, total_wins, total_points, last_played_at
             FROM minigame_stats
           )
           GROUP BY player_jid

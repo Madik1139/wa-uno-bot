@@ -241,8 +241,16 @@ describe('Per-Game Rules Engine & Multi-Game .rule Routing', () => {
   it('routes .rule <game> when idle and .rule inside active lobbies via UnoBotController', async () => {
     const { sent, stats, controller } = createHarness();
 
-    // 1. Configure Domino from idle
-    await controller.handleMessage(makeMsg('.rule domino draw pass'));
+    // 0. Non-admin cannot change idle group rules
+    await controller.handleMessage(
+      makeMsg('.rule domino draw pass', { isGroupAdmin: false }),
+    );
+    expect(sent[sent.length - 1].text).toContain('Hanya Admin Grup');
+
+    // 1. Admin can configure Domino from idle
+    await controller.handleMessage(
+      makeMsg('.rule domino draw pass', { isGroupAdmin: true }),
+    );
     expect(sent[sent.length - 1].text).toContain('Aturan Domino diperbarui');
     expect(sent[sent.length - 1].text).toContain('Pass langsung');
     expect(
@@ -262,21 +270,31 @@ describe('Per-Game Rules Engine & Multi-Game .rule Routing', () => {
 
     await controller.handleMessage(makeMsg('.stop'));
 
-    // 3. Configure Cangkulan, Undercover, Trivia, and Tebak Kata from idle
-    await controller.handleMessage(makeMsg('.rule cangkulan ace low'));
+    // 3. Admin configures Cangkulan, Undercover, Trivia, and Tebak Kata from idle
+    await controller.handleMessage(
+      makeMsg('.rule cangkulan ace low', { isGroupAdmin: true }),
+    );
     expect(sent[sent.length - 1].text).toContain('Terendah (A < 2)');
 
-    await controller.handleMessage(makeMsg('.rule undercover mrwhite off'));
+    await controller.handleMessage(
+      makeMsg('.rule undercover mrwhite off', { isGroupAdmin: true }),
+    );
     expect(sent[sent.length - 1].text).toContain('Nonaktif (tanpa Mr. White)');
 
-    await controller.handleMessage(makeMsg('.rule kuis mode all'));
+    await controller.handleMessage(
+      makeMsg('.rule kuis mode all', { isGroupAdmin: true }),
+    );
     expect(sent[sent.length - 1].text).toContain('Semua menjawab');
 
-    await controller.handleMessage(makeMsg('.rule tebakkata questions 15'));
+    await controller.handleMessage(
+      makeMsg('.rule tebakkata questions 15', { isGroupAdmin: true }),
+    );
     expect(sent[sent.length - 1].text).toContain('15 pertanyaan');
 
     // 4. Reset rule back to default
-    await controller.handleMessage(makeMsg('.rule tebakkata reset'));
+    await controller.handleMessage(
+      makeMsg('.rule tebakkata reset', { isGroupAdmin: true }),
+    );
     expect(sent[sent.length - 1].text).toContain('20 pertanyaan');
 
     controller.clearAllGames();

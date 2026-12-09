@@ -1,3 +1,4 @@
+import { shuffleArray } from '../../core/utils.js';
 import type {
   TriviaAnswerMode,
   TriviaPlayerScore,
@@ -232,15 +233,6 @@ export const FALLBACK_TRIVIA_BANK: readonly TriviaQuestion[] = [
     tags: ['geografi', 'umum'],
   },
 ];
-
-function shuffleArray<T>(items: readonly T[], rng: () => number): T[] {
-  const arr = [...items];
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
-}
 
 /**
  * Selects local fallback trivia questions prioritizing matching topic tags.

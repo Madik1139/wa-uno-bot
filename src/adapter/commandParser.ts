@@ -1,3 +1,4 @@
+import { parseJsonObject } from '../core/utils.js';
 import type { ActiveColor, Card, CardValue, RoomRules } from '../types/game.js';
 
 export const DEFAULT_INCOMING_COOLDOWN_MS = 1500;
@@ -109,7 +110,7 @@ export function parseCommand(
   const firstSpace = body.search(/\s+/);
   const rawCmd = (firstSpace === -1 ? body : body.slice(0, firstSpace)).toLowerCase();
 
-  if (rawCmd === 'ai' || rawCmd === 'tanya') {
+  if (rawCmd === 'ai') {
     const prompt = firstSpace === -1 ? '' : body.slice(firstSpace).trim();
     if (!prompt) return { type: 'ai_empty' };
     return { type: 'ai', prompt: prompt.slice(0, MAX_AI_PROMPT_LENGTH) };
@@ -492,29 +493,10 @@ export function looksLikeLobbyInstruction(text: string): boolean {
  * Parses and strictly validates structured lobby JSON returned by AI.
  */
 export function parseLobbyActionResponse(raw: string): LobbyActionParseResult {
-  const stripped = raw
-    .trim()
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
-    .trim();
-  const start = stripped.indexOf('{');
-  const end = stripped.lastIndexOf('}');
-  if (start === -1 || end === -1 || end < start) {
+  const obj = parseJsonObject(raw);
+  if (!obj) {
     return { ok: false };
   }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stripped.slice(start, end + 1));
-  } catch {
-    return { ok: false };
-  }
-
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { ok: false };
-  }
-
-  const obj = parsed as Record<string, unknown>;
   const action: ValidatedLobbyAction = {};
 
   if (typeof obj.preset === 'string') {

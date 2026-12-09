@@ -1,4 +1,9 @@
-import { getMatchingSides, handPipSum } from './engine.js';
+import { formatMention } from '../../core/botIdentity.js';
+import {
+  getEffectiveDominoRules,
+  getMatchingSides,
+  handPipSum,
+} from './engine.js';
 import type {
   DominoPlayer,
   DominoRules,
@@ -26,18 +31,20 @@ export function formatDominoLobby(
   prefix = '.',
 ): string {
   const host = session.players.find((p) => p.jid === session.hostJid) ?? session.players[0];
+  const rules = getEffectiveDominoRules(session);
   const playerLines = session.players
     .map((p, idx) => `${idx + 1}. ${p.isBot ? `🤖 ${p.name}` : p.name}`)
     .join('\n');
 
   return [
     '🁣 *MEJA DOMINO (GAPLE) DIBUKA!*',
-    `Host: @${host.name}`,
+    `Host: ${formatMention(host.jid, host.name, host.isBot)}`,
+    `Aturan: *${rules.initialHandSize} batu*, *${rules.turnTimeoutSec} detik/giliran*`,
     `Pemain (${session.players.length}/4):`,
     playerLines,
     '',
-    `• Ketik \`${prefix}join\` untuk ikut (2–4 pemain, 7 batu/pemain)`,
-    `• Ketik \`${prefix}addbot [1-3]\` untuk tambah Bot AI`,
+    `• Ketik \`${prefix}join\` untuk ikut (2–4 pemain)`,
+    `• Ketik \`${prefix}addbot [1-3]\` untuk tambah Bot AI | \`${prefix}rule\` untuk atur aturan`,
     `• Ketik \`${prefix}start\` untuk mulai, atau \`${prefix}stop\` untuk batal`,
   ].join('\n');
 }
@@ -106,13 +113,14 @@ export function formatDominoTurn(
     lines.push(`📦 *Sisa Tumpukan:* ${session.boneyard.length} batu`);
   }
 
+  const turnSec = getEffectiveDominoRules(session).turnTimeoutSec;
   lines.push(
     '',
     '👥 *Sisa Batu:*',
     playerCounts,
     '',
-    `👉 *Giliran:* @${current.name}`,
-    `_Ketik \`${prefix}1\` / \`${prefix}1 kiri\` / \`${prefix}1 kanan\` / \`${prefix}3-5\`, atau \`${prefix}pass\` — 45 detik_`,
+    `👉 *Giliran:* ${formatMention(current.jid, current.name, current.isBot)}`,
+    `_Ketik \`${prefix}1\` / \`${prefix}1 kiri\` / \`${prefix}1 kanan\` / \`${prefix}3-5\`, atau \`${prefix}pass\` — ${turnSec} detik_`,
   );
 
   return lines.join('\n');
@@ -145,12 +153,13 @@ export function formatDominoWinner(
         ? '🔒 *MEJA BUNTU (GAPLE)!*'
         : '🏆 *PERMAINAN DOMINO SELESAI!*';
 
+  const winnerTag = `*${res.winnerName}* (${formatMention(res.winnerJid, res.winnerName)})`;
   const subtitle =
     res.reason === 'domino'
-      ? `Selamat kepada *@${res.winnerName}* berhasil menghabiskan semua batunya!`
+      ? `Selamat kepada ${winnerTag} berhasil menghabiskan semua batunya!`
       : res.reason === 'deadlock'
-        ? `Tidak ada lagi batu yang bisa jalan. *@${res.winnerName}* menang dengan jumlah titik terkecil!`
-        : `*@${res.winnerName}* menang karena lawan mengundurkan diri!`;
+        ? `Tidak ada lagi batu yang bisa jalan. ${winnerTag} menang dengan jumlah titik terkecil!`
+        : `${winnerTag} menang karena lawan mengundurkan diri!`;
 
   const standingsText = res.standings
     .map((s, idx) => {

@@ -1,4 +1,5 @@
-import { BOT_JID_PREFIX } from '../../engine/unoEngine.js';
+import { BOT_JID_PREFIX } from '../../core/botIdentity.js';
+import { shuffleArray } from '../../core/utils.js';
 import type {
   CangkulanAceMode,
   CangkulanDrawMode,
@@ -162,19 +163,20 @@ export function shuffleCards<T>(
   items: readonly T[],
   rng: () => number = Math.random,
 ): T[] {
-  const arr = [...items];
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
+  return shuffleArray(items, rng);
 }
 
-export function sortPlayingHand(hand: readonly PlayingCard[]): PlayingCard[] {
+export function sortPlayingHand(
+  hand: readonly PlayingCard[],
+  aceMode: CangkulanAceMode = 'high',
+): PlayingCard[] {
   return [...hand].sort((a, b) => {
     const suitDiff = SUIT_ORDER[a.suit] - SUIT_ORDER[b.suit];
     if (suitDiff !== 0) return suitDiff;
-    return RANK_STRENGTH[a.rank] - RANK_STRENGTH[b.rank];
+    return (
+      getCangkulanRankStrength(a.rank, aceMode) -
+      getCangkulanRankStrength(b.rank, aceMode)
+    );
   });
 }
 
@@ -737,6 +739,7 @@ export function pickCangkulanBotCardIndex(
   const legal = getLegalCangkulanCards(session, player.hand);
   if (legal.length === 0) return null;
 
+  const aceMode = getEffectiveCangkulanRules(session).aceMode;
   let chosen: PlayingCard;
   if (session.activeSuit === null) {
     // Leading a new trick: pick highest card from the suit we hold most cards in
@@ -747,20 +750,27 @@ export function pickCangkulanBotCardIndex(
     const sorted = [...legal].sort((a, b) => {
       const countDiff = (counts.get(b.suit) ?? 0) - (counts.get(a.suit) ?? 0);
       if (countDiff !== 0) return countDiff;
-      return RANK_STRENGTH[b.rank] - RANK_STRENGTH[a.rank];
+      return (
+        getCangkulanRankStrength(b.rank, aceMode) -
+        getCangkulanRankStrength(a.rank, aceMode)
+      );
     });
     chosen = sorted[0];
   } else {
-    const currentHigh = getCurrentTrickLeaderPlay(session.trickPlays);
+    const currentHigh = getCurrentTrickLeaderPlay(session.trickPlays, aceMode);
     const sortedAsc = [...legal].sort(
-      (a, b) => RANK_STRENGTH[a.rank] - RANK_STRENGTH[b.rank],
+      (a, b) =>
+        getCangkulanRankStrength(a.rank, aceMode) -
+        getCangkulanRankStrength(b.rank, aceMode),
     );
     if (!currentHigh) {
       // First to play on Round 1 opening suit: play high card to try to take control
       chosen = sortedAsc[sortedAsc.length - 1];
     } else {
       const beatingCards = sortedAsc.filter(
-        (c) => RANK_STRENGTH[c.rank] > RANK_STRENGTH[currentHigh.card.rank],
+        (c) =>
+          getCangkulanRankStrength(c.rank, aceMode) >
+          getCangkulanRankStrength(currentHigh.card.rank, aceMode),
       );
       // Beat with the cheapest winning card if available; otherwise shed lowest card
       chosen = beatingCards.length > 0 ? beatingCards[0] : sortedAsc[0];

@@ -12,7 +12,12 @@ import makeWASocket, {
 import { Boom } from '@hapi/boom';
 import pino from 'pino';
 import qrcode from 'qrcode-terminal';
-import { BOT_JID_PREFIX } from '../engine/unoEngine.js';
+import {
+  AiAssistantService,
+  DEFAULT_QUOTED_AI_PROMPT,
+  MAX_QUOTED_TEXT_LENGTH,
+} from '../core/aiAssistantService.js';
+import { isBotJid } from '../core/botIdentity.js';
 import {
   formatDmGreetingMessage,
   formatGroupMentionMessage,
@@ -36,7 +41,6 @@ import {
   IncomingRateLimiter,
   isDmGreeting,
   isGroupAllowed,
-  MAX_AI_PROMPT_LENGTH,
   normalizePlayerJid,
   parseCommand,
 } from './commandParser.js';
@@ -82,41 +86,23 @@ export interface UnoBotControllerOptions {
   onError?: (context: string, err: unknown) => void;
 }
 
-const DEFAULT_AI_COOLDOWN_MS = 8000;
-const DEFAULT_AI_GROUP_COOLDOWN_MS = 15000;
-const DEFAULT_AI_DAILY_LIMIT = 150;
-const DEFAULT_AI_FAQ_CACHE_TTL_MS = 5 * 60 * 1000;
-const DEFAULT_AI_FAQ_CACHE_MAX_ENTRIES = 200;
 const DEFAULT_BOT_TURN_DELAY_MS = 1500;
-const MAX_QUOTED_TEXT_LENGTH = 500;
-const DEFAULT_QUOTED_AI_PROMPT = 'Tolong tanggapi atau jelaskan pesan yang saya reply.';
-
-function parseNonNegativeInt(raw: string | undefined, fallback: number): number {
-  if (raw === undefined || raw.trim() === '') return fallback;
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : fallback;
-}
 
 /**
  * Multi-game WhatsApp bot router & shared services facade.
- * Delegates game-specific logic to isolated GameModule plugins (UNO, Trivia, 20Q, Undercover).
+ * Delegates game-specific logic to isolated GameModule plugins
+ * (UNO, Domino, Cangkulan, Trivia, 20Q, Undercover).
  */
 export class UnoBotController {
   private readonly transport: MessageTransport;
   private readonly queue: OutgoingQueue;
   private readonly store: RoomStore;
   private readonly rateLimiter: IncomingRateLimiter;
-  private readonly aiRateLimiter: IncomingRateLimiter;
-  private readonly aiGroupRateLimiter: IncomingRateLimiter;
-  private readonly aiDailyLimit: number;
-  private readonly aiFaqCacheTtlMs: number;
-  private readonly aiClient?: AiResponder;
+  private readonly aiAssistant: AiAssistantService;
   private readonly botTurnDelayMs: number;
   private readonly stats?: StatsRepository;
   private readonly nowFn: () => number;
   private readonly onError?: (context: string, err: unknown) => void;
-  private readonly faqCache = new Map<string, { answer: string; expiresAt: number }>();
-  private aiDailyUsage = { dayKey: '', count: 0 };
   private readonly gameRegistry = new GameRegistry();
   private readonly unoController: UnoGameController;
 
@@ -125,24 +111,6 @@ export class UnoBotController {
     this.queue = options.queue ?? new OutgoingQueue();
     this.store = options.store ?? defaultRoomStore;
     this.rateLimiter = options.rateLimiter ?? new IncomingRateLimiter();
-    this.aiRateLimiter =
-      options.aiRateLimiter ??
-      new IncomingRateLimiter(
-        parseNonNegativeInt(process.env.AI_COOLDOWN_MS, DEFAULT_AI_COOLDOWN_MS),
-      );
-    this.aiGroupRateLimiter = new IncomingRateLimiter(
-      options.aiGroupCooldownMs ??
-        parseNonNegativeInt(
-          process.env.AI_GROUP_COOLDOWN_MS,
-          DEFAULT_AI_GROUP_COOLDOWN_MS,
-        ),
-    );
-    this.aiDailyLimit =
-      options.aiDailyLimit ??
-      parseNonNegativeInt(process.env.AI_DAILY_LIMIT, DEFAULT_AI_DAILY_LIMIT);
-    this.aiFaqCacheTtlMs =
-      options.aiFaqCacheTtlMs ?? DEFAULT_AI_FAQ_CACHE_TTL_MS;
-    this.aiClient = options.aiClient;
     this.botTurnDelayMs =
       options.botTurnDelayMs ??
       (Number(process.env.BOT_TURN_DELAY_MS) || DEFAULT_BOT_TURN_DELAY_MS);
@@ -150,13 +118,30 @@ export class UnoBotController {
     this.nowFn = options.nowFn ?? (() => Date.now());
     this.onError = options.onError;
 
+    this.aiAssistant = new AiAssistantService({
+      aiClient: options.aiClient,
+      aiRateLimiter: options.aiRateLimiter,
+      aiGroupCooldownMs: options.aiGroupCooldownMs,
+      aiDailyLimit: options.aiDailyLimit,
+      aiFaqCacheTtlMs: options.aiFaqCacheTtlMs,
+      nowFn: () => this.nowFn(),
+      getPrefix: () => process.env.BOT_PREFIX || '.',
+      enqueueText: (jid, text, mentions) => this.enqueueText(jid, text, mentions),
+      gameRegistry: this.gameRegistry,
+      hasActiveUnoForPlayer: (senderJid) =>
+        this.unoController.hasActiveRoomForPlayer(senderJid),
+      onError: this.onError,
+    });
+
+    const quotaAwareAiClient = this.aiAssistant.createQuotaAwareClient();
+
     const services: BotServices = {
       getPrefix: () => process.env.BOT_PREFIX || '.',
       enqueueText: (jid, text, mentions) => this.enqueueText(jid, text, mentions),
       enqueueSticker: (jid, buffer) => this.enqueueSticker(jid, buffer),
       safeEnqueueDm: (playerJid, playerName, text, fallbackGroupJid) =>
         this.safeEnqueueDm(playerJid, playerName, text, fallbackGroupJid),
-      aiClient: this.aiClient,
+      aiClient: quotaAwareAiClient,
       stats: this.stats,
       nowFn: () => this.nowFn(),
       botTurnDelayMs: this.botTurnDelayMs,
@@ -189,7 +174,7 @@ export class UnoBotController {
   }
 
   private enqueueText(jid: string, text: string, mentions?: string[]): Promise<void> {
-    const validMentions = mentions?.filter((m) => !m.startsWith(BOT_JID_PREFIX));
+    const validMentions = mentions?.filter((m) => !isBotJid(m));
     return this.queue.enqueue(() =>
       this.transport.sendText(
         jid,
@@ -209,7 +194,7 @@ export class UnoBotController {
     text: string,
     fallbackGroupJid?: string,
   ): Promise<boolean> {
-    if (playerJid.startsWith(BOT_JID_PREFIX)) {
+    if (isBotJid(playerJid)) {
       return true;
     }
     try {
@@ -283,124 +268,7 @@ export class UnoBotController {
     return `❓ Game *${target}* tidak ditemukan. Gunakan \`${prefix}lb\` untuk semua game, atau \`${prefix}lb uno|domino|cangkulan|kuis|tebakkata|undercover\`.`;
   }
 
-  private isBotOrGamePrompt(prompt: string): boolean {
-    if (!prompt) return false;
-    return /\b(game|games|permainan|main|bermain|uno|uno!|domino|gaple|cangkulan|cangkul|remi|bot|perintah|aturan|rule|rules|kartu|batu|combo|rank|leaderboard|lb|top|lobi|lobby|giliran|wild|draw|hint|saran|addbot|delbot|catch|help|menu|statistik|poin|skor|kuis|trivia|tebakkata|20q|undercover|mr\.?\s*white|clue|vote)\b/i.test(
-      prompt,
-    );
-  }
-
-  private buildBotAiContext(
-    chatJid: string,
-    senderJid: string,
-    isGroup: boolean,
-    prompt = '',
-    quoted?: { text?: string; isBot?: boolean },
-  ): string {
-    const p = process.env.BOT_PREFIX || '.';
-    const activeGameSummary = this.gameRegistry.getAiContextSummary(
-      chatJid,
-      isGroup,
-      senderJid,
-    );
-    const quotedText = quoted?.text?.trim().slice(0, MAX_QUOTED_TEXT_LENGTH) || '';
-    const includeBotContext =
-      Boolean(activeGameSummary) ||
-      this.isBotOrGamePrompt(prompt) ||
-      this.isBotOrGamePrompt(quotedText);
-
-    const lines: string[] = [];
-
-    if (!includeBotContext) {
-      lines.push(`Lokasi chat: ${isGroup ? 'GRUP' : 'DM PRIBADI'}`);
-    } else {
-      lines.push(
-        `[DAFTAR PERINTAH BOT (Multi-Game, Prefix: "${p}")]`,
-        `1) UNO (Grup): ${p}uno (buka meja), ${p}join/${p}j (2-10 pemain), ${p}addbot [1-3], ${p}delbot, ${p}leave, ${p}start, ${p}rule (${p}rule standar / ${p}rule seru), ${p}1/${p}2 (main kartu), ${p}2 4 (combo), ${p}draw/${p}d, ${p}uno!/${p}u, ${p}catch/${p}c, ${p}hand/${p}h, ${p}hint (DM), ${p}stop.`,
-        `2) Kuis Trivia AI (Grup & DM): ${p}kuis [topik] [jumlah] (3-10 soal), jawab ${p}a/${p}b/${p}c/${p}d (1 kesempatan/soal), ${p}skip, ${p}stop.`,
-        `3) Tebak Kata / 20 Pertanyaan AI (Grup & DM): ${p}tebakkata/${p}tk [kategori], ${p}tanya/${p}q <pertanyaan Ya/Tidak>, ${p}tebak/${p}g <kata>, ${p}hint (maks 3x), ${p}nyerah/${p}stop.`,
-        `4) Undercover / Mr. White (Grup, min 3 pemain): ${p}undercover/${p}uc [tema], ${p}join, ${p}addbot, ${p}start (1 DM kata rahasia), ${p}clue <teks>, ${p}vote <nomor>, ${p}tebak <kata> (khusus Mr. White), ${p}kata (DM), ${p}stop.`,
-        `5) Domino / Gaple (Grup, 2-4 pemain): ${p}domino/${p}gaple, ${p}join, ${p}addbot [1-3], ${p}start (7 batu via DM), ${p}1/${p}1 kiri/${p}1 kanan/${p}3-5 (buang batu), ${p}pass/${p}draw, ${p}hand, ${p}meja, ${p}stop.`,
-        `6) Remi Cangkulan (Grup, 2-6 pemain): ${p}cangkulan/${p}remi [5-7], ${p}join, ${p}addbot [1-5], ${p}start (kartu via DM), ${p}1/${p}as sekop (ikut kembang, kartu tertinggi tentukan kembang berikutnya), ${p}cangkul/${p}d, ${p}hand, ${p}meja, ${p}stop.`,
-        `Umum: ${p}help [uno|domino|cangkulan|kuis|tebakkata|undercover], ${p}rule [game] (atur aturan tiap game), ${p}rank [game] (default semua game), ${p}lb [game] (default semua game), ${p}ai <tanya> (${p}ai reset).`,
-        `Lokasi chat: ${isGroup ? 'GRUP' : 'DM PRIBADI'}`,
-      );
-
-      if (activeGameSummary) {
-        lines.push('', activeGameSummary);
-      } else {
-        lines.push('Status game di chat ini: Tidak ada permainan atau lobi aktif saat ini.');
-      }
-    }
-
-    if (quotedText) {
-      lines.push(
-        '',
-        '[PESAN YANG DI-REPLY PENGGUNA]',
-        `Pengirim pesan yang di-reply: ${quoted?.isBot ? 'Bot (kamu sendiri)' : 'Peserta chat'}`,
-        `Isi pesan yang di-reply:\n"""\n${quotedText}\n"""`,
-        'Gunakan isi pesan yang di-reply di atas sebagai konteks utama untuk menjawab pesan pengguna saat ini.',
-      );
-    }
-
-    return lines.join('\n');
-  }
-
-  private normalizeFaqKey(prompt: string): string {
-    return prompt.trim().toLowerCase().replace(/\s+/g, ' ');
-  }
-
-  private isFaqCacheable(normalizedPrompt: string, hasActiveGame: boolean): boolean {
-    if (hasActiveGame) return false;
-    if (
-      /\b(sekarang|giliran|kartu saya|kartuku|sisa|meja|lobi|peringkatku|rankku|skor saya|siapa menang)\b/i.test(
-        normalizedPrompt,
-      )
-    ) {
-      return false;
-    }
-    return this.isBotOrGamePrompt(normalizedPrompt);
-  }
-
-  private getCachedFaqAnswer(key: string, now: number): string | undefined {
-    const entry = this.faqCache.get(key);
-    if (!entry) return undefined;
-    if (entry.expiresAt <= now) {
-      this.faqCache.delete(key);
-      return undefined;
-    }
-    return entry.answer;
-  }
-
-  private setCachedFaqAnswer(key: string, answer: string, now: number): void {
-    if (this.aiFaqCacheTtlMs <= 0) return;
-    if (
-      !this.faqCache.has(key) &&
-      this.faqCache.size >= DEFAULT_AI_FAQ_CACHE_MAX_ENTRIES
-    ) {
-      const oldestKey = this.faqCache.keys().next().value;
-      if (oldestKey) this.faqCache.delete(oldestKey);
-    }
-    this.faqCache.set(key, {
-      answer,
-      expiresAt: now + this.aiFaqCacheTtlMs,
-    });
-  }
-
-  private consumeDailyAiQuota(now: number): boolean {
-    if (this.aiDailyLimit <= 0) return true;
-    const dayKey = new Date(now).toISOString().slice(0, 10);
-    if (this.aiDailyUsage.dayKey !== dayKey) {
-      this.aiDailyUsage = { dayKey, count: 0 };
-    }
-    if (this.aiDailyUsage.count >= this.aiDailyLimit) {
-      return false;
-    }
-    this.aiDailyUsage.count += 1;
-    return true;
-  }
-
-  private async handleAiQuestion(
+  private handleAiQuestion(
     replyJid: string,
     senderJid: string,
     senderName: string,
@@ -409,85 +277,15 @@ export class UnoBotController {
     mentionSender = false,
     quoted?: { text?: string; isBot?: boolean },
   ): Promise<void> {
-    if (!this.aiClient) {
-      await this.enqueueText(
-        replyJid,
-        '⚠️ Fitur AI belum aktif. Admin perlu mengisi `GEMINI_API_KEY` di file `.env`.',
-      );
-      return;
-    }
-
-    const normalized = prompt.trim().toLowerCase();
-    if (normalized === 'reset' || normalized === 'clear') {
-      this.aiClient.clearHistory?.(replyJid);
-      await this.enqueueText(
-        replyJid,
-        '🧹 Riwayat percakapan AI untuk chat ini sudah direset.',
-        mentionSender ? [senderJid] : undefined,
-      );
-      return;
-    }
-
-    const now = this.nowFn();
-    if (!this.aiRateLimiter.allow(senderJid, now)) {
-      return;
-    }
-
-    const hasQuotedText = Boolean(quoted?.text?.trim());
-    const hasActiveGame = Boolean(
-      this.gameRegistry.getActiveModule(replyJid) ||
-        (!isGroup && this.unoController.hasActiveRoomForPlayer(senderJid)),
+    return this.aiAssistant.handleAiQuestion(
+      replyJid,
+      senderJid,
+      senderName,
+      prompt,
+      isGroup,
+      mentionSender,
+      quoted,
     );
-    const faqKey = this.normalizeFaqKey(prompt);
-    const cacheable = !hasQuotedText && this.isFaqCacheable(faqKey, hasActiveGame);
-
-    if (cacheable) {
-      const cached = this.getCachedFaqAnswer(faqKey, now);
-      if (cached) {
-        await this.enqueueText(
-          replyJid,
-          `🤖 ${cached}`,
-          mentionSender ? [senderJid] : undefined,
-        );
-        return;
-      }
-    }
-
-    if (isGroup && !this.aiGroupRateLimiter.allow(replyJid, now)) {
-      return;
-    }
-
-    if (!this.consumeDailyAiQuota(now)) {
-      await this.enqueueText(
-        replyJid,
-        '⚠️ Kuota harian chat *.ai* sudah habis agar kuota fitur game AI tetap aman. Coba lagi besok!',
-        mentionSender ? [senderJid] : undefined,
-      );
-      return;
-    }
-
-    try {
-      const context = this.buildBotAiContext(replyJid, senderJid, isGroup, prompt, quoted);
-      const answer = await this.aiClient.ask(
-        prompt.slice(0, MAX_AI_PROMPT_LENGTH),
-        senderName,
-        { sessionKey: replyJid, context },
-      );
-      if (cacheable && answer.trim()) {
-        this.setCachedFaqAnswer(faqKey, answer.trim(), now);
-      }
-      await this.enqueueText(
-        replyJid,
-        `🤖 ${answer}`,
-        mentionSender ? [senderJid] : undefined,
-      );
-    } catch (err) {
-      this.onError?.('ai.ask', err);
-      await this.enqueueText(
-        replyJid,
-        '⚠️ Maaf, AI sedang sibuk atau kuota tercapai. Coba lagi beberapa saat.',
-      );
-    }
   }
 
   async handleMessage(ctx: IncomingMessageContext): Promise<void> {
@@ -537,7 +335,7 @@ export class UnoBotController {
           if (handledLobby) {
             return;
           }
-          if (this.aiClient && (cleanedPrompt.length >= 4 || Boolean(ctx.quotedText))) {
+          if (this.aiAssistant.hasClient && (cleanedPrompt.length >= 4 || Boolean(ctx.quotedText))) {
             await this.handleAiQuestion(
               ctx.chatJid,
               ctx.senderJid,
@@ -556,7 +354,7 @@ export class UnoBotController {
           }
         } else if (
           ctx.isReplyingToBot &&
-          this.aiClient &&
+          this.aiAssistant.hasClient &&
           isGroupAllowed(ctx.chatJid) &&
           ctx.text.trim().length >= 2 &&
           this.rateLimiter.allow(ctx.senderJid, now)
@@ -573,7 +371,7 @@ export class UnoBotController {
         }
       } else if (
         ctx.isReplyingToBot &&
-        this.aiClient &&
+        this.aiAssistant.hasClient &&
         ctx.text.trim().length >= 2 &&
         this.rateLimiter.allow(ctx.senderJid, now)
       ) {
@@ -588,6 +386,18 @@ export class UnoBotController {
         );
       } else if (isDmGreeting(ctx.text) && this.rateLimiter.allow(ctx.senderJid, now)) {
         await this.enqueueText(ctx.senderJid, formatDmGreetingMessage(ctx.senderName));
+      }
+
+      const trimmedLower = ctx.text.trim().toLowerCase();
+      if (
+        (trimmedLower === `${prefix}tanya` ||
+          trimmedLower.startsWith(`${prefix}tanya `)) &&
+        (!ctx.isGroup || isGroupAllowed(ctx.chatJid))
+      ) {
+        await this.enqueueText(
+          ctx.chatJid,
+          `ℹ️ Perintah \`${prefix}tanya\` khusus untuk game *Tebak Kata / 20 Pertanyaan* (\`${prefix}tebakkata\`). Untuk bertanya ke AI, gunakan \`${prefix}ai <pertanyaan>\`.`,
+        );
       }
       return;
     }
@@ -760,6 +570,10 @@ function extractMessageText(msg: WAMessage): string {
   return extractContentText(msg.message);
 }
 
+export interface RunningWhatsAppBot {
+  shutdown(): void;
+}
+
 /**
  * Starts the Baileys WhatsApp Multi-Device bot with auto-reconnect and QR/Pairing support.
  */
@@ -767,11 +581,13 @@ export async function startWhatsAppBot(
   authDir = 'auth_info',
   initialAttempt = 0,
   stats?: StatsRepository,
-): Promise<void> {
+): Promise<RunningWhatsAppBot> {
   mkdirSync(authDir, { recursive: true, mode: 0o700 });
   const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
   let activeSock: ReturnType<typeof makeWASocket> | null = null;
   let reconnectTimer: NodeJS.Timeout | null = null;
+  let activeBufferFlushTimer: NodeJS.Timeout | null = null;
+  let isShuttingDown = false;
   const sentMessages = new Map<string, WAMessageContent>();
   const dmJidMap = new Map<string, string>();
   const MAX_SENT_CACHE = 500;
@@ -964,15 +780,21 @@ export async function startWhatsAppBot(
         // Guard against Baileys 6.7.x createBufferedFunction leaving ev buffered after offline decrypts.
         bufferFlushTimer = setTimeout(() => {
           bufferFlushTimer = null;
+          activeBufferFlushTimer = null;
           if (activeSock === sock && sock.ev.isBuffering()) {
             logger.warn('Flushing lingering Baileys event buffer after connect');
             sock.ev.flush();
           }
         }, 5000);
+        activeBufferFlushTimer = bufferFlushTimer;
       } else if (connection === 'close') {
         if (bufferFlushTimer) {
           clearTimeout(bufferFlushTimer);
           bufferFlushTimer = null;
+          activeBufferFlushTimer = null;
+        }
+        if (isShuttingDown) {
+          return;
         }
         const statusCode = (lastDisconnect?.error as Boom | undefined)?.output?.statusCode;
         if (statusCode === DisconnectReason.loggedOut) {
@@ -1020,6 +842,7 @@ export async function startWhatsAppBot(
     }
 
     sock.ev.on('group-participants.update', async ({ id, participants, action }) => {
+      if (activeSock !== sock) return;
       if (action !== 'add' || !id.endsWith('@g.us')) return;
       const { jids: botJids } = getBotIds();
       const addedBot = participants.some((p) => {
@@ -1035,6 +858,7 @@ export async function startWhatsAppBot(
     });
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
+      if (activeSock !== sock) return;
       if (type !== 'notify') return;
 
       const { jids: botJids, users: botUsers } = getBotIds();
@@ -1046,7 +870,7 @@ export async function startWhatsAppBot(
 
         const unwrapped = msg.message ? unwrapMessageContent(msg.message) : undefined;
         const text = msg.message ? extractMessageText(msg) : '';
-        logger.info(
+        logger.debug(
           {
             chatJid,
             hasMessage: Boolean(msg.message),
@@ -1130,4 +954,27 @@ export async function startWhatsAppBot(
   }
 
   await connect(initialAttempt);
+
+  return {
+    shutdown(): void {
+      isShuttingDown = true;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (activeBufferFlushTimer) {
+        clearTimeout(activeBufferFlushTimer);
+        activeBufferFlushTimer = null;
+      }
+      controller.clearAllGames();
+      if (activeSock) {
+        try {
+          activeSock.end(undefined);
+        } catch {
+          // Ignore socket close error during shutdown
+        }
+        activeSock = null;
+      }
+    },
+  };
 }

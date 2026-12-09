@@ -9,7 +9,10 @@ import type {
   UndercoverWordPair,
 } from './types.js';
 
-export const UC_BOT_PREFIX = 'ucbot:';
+import { UC_BOT_PREFIX } from '../../core/botIdentity.js';
+import { normalizeComparableText, shuffleArray } from '../../core/utils.js';
+export { UC_BOT_PREFIX };
+export const MAX_CONSECUTIVE_TIES = 3;
 export const UC_MIN_PLAYERS = 3;
 export const UC_MAX_PLAYERS = 10;
 
@@ -118,21 +121,11 @@ export const FALLBACK_WORD_PAIRS: readonly UndercoverWordPair[] = [
 ];
 
 function normalizeText(raw: string): string {
-  return raw
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return normalizeComparableText(raw);
 }
 
 function shuffle<T>(items: readonly T[], rng: () => number): T[] {
-  const arr = [...items];
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
+  return shuffleArray(items, rng);
 }
 
 export function pickFallbackWordPair(
@@ -288,10 +281,15 @@ export function computeRoleDistribution(
   }
 
   let mrWhiteCount = 0;
+  // Ensure civilians strictly outnumber undercovers at game start (civilianCount > undercoverCount)
+  const canFitMrWhite = playerCount - 2 * undercoverCount >= 2;
   if (effective.mrWhiteMode === 'on') {
-    mrWhiteCount = playerCount - undercoverCount >= 3 ? 1 : 0;
+    mrWhiteCount = canFitMrWhite && playerCount - undercoverCount >= 3 ? 1 : 0;
   } else if (effective.mrWhiteMode === 'auto') {
-    mrWhiteCount = playerCount >= 5 && playerCount - undercoverCount >= 3 ? 1 : 0;
+    mrWhiteCount =
+      playerCount >= 5 && canFitMrWhite && playerCount - undercoverCount >= 3
+        ? 1
+        : 0;
   }
 
   const civilianCount = playerCount - undercoverCount - mrWhiteCount;
@@ -326,7 +324,7 @@ export function startUndercoverGame(
   rng: () => number = Math.random,
   now = Date.now(),
 ): UndercoverSession {
-  if (session.phase !== 'LOBBY') {
+  if (session.phase !== 'LOBBY' && session.phase !== 'DEALING') {
     throw new UndercoverEngineError('NOT_IN_LOBBY');
   }
   if (session.players.length < UC_MIN_PLAYERS) {
@@ -397,7 +395,12 @@ export function submitUndercoverClue(
   if (current.word) {
     const normClue = normalizeText(clue);
     const normWord = normalizeText(current.word);
-    if (normWord && normClue.includes(normWord)) {
+    const compactClue = normClue.replace(/\s+/g, '');
+    const compactWord = normWord.replace(/\s+/g, '');
+    if (
+      (normWord && normClue.includes(normWord)) ||
+      (compactWord.length >= 3 && compactClue.includes(compactWord))
+    ) {
       throw new UndercoverEngineError('CLUE_CONTAINS_SECRET');
     }
   }
@@ -501,7 +504,7 @@ export function checkUndercoverWinCondition(
   if (aliveUndercovers === 0 && aliveMrWhite === 0) {
     return 'civilian';
   }
-  if (aliveUndercovers > 0 && aliveUndercovers >= aliveCivilians) {
+  if (aliveUndercovers > 0 && aliveMrWhite === 0 && aliveUndercovers >= aliveCivilians) {
     return 'undercover';
   }
   if (alive.length <= 2 && aliveUndercovers > 0) {
@@ -515,6 +518,7 @@ export function checkUndercoverWinCondition(
 
 export type ResolveVotingResult =
   | { outcome: 'tie'; session: UndercoverSession }
+  | { outcome: 'draw_timeout'; session: UndercoverSession }
   | {
       outcome: 'mr_white_chance';
       eliminated: UndercoverPlayer;
@@ -558,10 +562,24 @@ export function resolveUndercoverVoting(
   }
 
   if (maxVotes === 0 || topCandidates.length !== 1) {
+    const nextTies = (session.consecutiveTies ?? 0) + 1;
+    if (nextTies >= MAX_CONSECUTIVE_TIES) {
+      return {
+        outcome: 'draw_timeout',
+        session: {
+          ...session,
+          phase: 'FINISHED',
+          consecutiveTies: nextTies,
+          votes: {},
+          updatedAt: now,
+        },
+      };
+    }
     const nextRoundSession: UndercoverSession = {
       ...session,
       phase: 'CLUE_PHASE',
       round: session.round + 1,
+      consecutiveTies: nextTies,
       clueOrder: buildClueOrder(
         session.players,
         rng,
@@ -589,6 +607,7 @@ export function resolveUndercoverVoting(
         ...session,
         players: updatedPlayers,
         phase: 'MR_WHITE_GUESS',
+        consecutiveTies: 0,
         pendingMrWhiteJid: eliminated.jid,
         votes: {},
         updatedAt: now,
@@ -706,15 +725,29 @@ export function submitMrWhiteGuess(
   };
 }
 
+const LOCAL_NEUTRAL_CLUES = [
+  'Cukup sering kita temui di kehidupan sehari-hari.',
+  'Biasanya mudah dikenali oleh banyak orang.',
+  'Cukup populer dan sering dibicarakan orang.',
+  'Hampir semua orang pernah mendengar atau melihatnya.',
+] as const;
+
 export function buildLocalBotClue(
   player: UndercoverPlayer,
   session: UndercoverSession,
 ): string {
-  const category = session.wordPair?.category ?? 'sesuatu';
-  if (player.role === 'mr_white') {
-    return 'Cukup sering kita temui di kehidupan sehari-hari.';
+  const category = session.wordPair?.category ?? '';
+  const idx = (session.round + session.clues.length) % LOCAL_NEUTRAL_CLUES.length;
+  const safeCategory =
+    category &&
+    (!player.word ||
+      !normalizeText(category).includes(normalizeText(player.word)))
+      ? category.toLowerCase()
+      : '';
+  if (player.role === 'mr_white' || !safeCategory || idx % 2 === 0) {
+    return LOCAL_NEUTRAL_CLUES[idx];
   }
-  return `Termasuk dalam kategori ${category.toLowerCase()} yang cukup populer.`;
+  return `Termasuk dalam kategori ${safeCategory} yang cukup dikenal.`;
 }
 
 export function pickLocalBotVoteNumber(

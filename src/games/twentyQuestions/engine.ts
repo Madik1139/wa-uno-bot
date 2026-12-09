@@ -1,3 +1,4 @@
+import { normalizeComparableText } from '../../core/utils.js';
 import type {
   SecretTarget,
   TwentyQuestionsRules,
@@ -320,12 +321,7 @@ export const FALLBACK_SECRET_BANK: readonly SecretTarget[] = [
 ];
 
 export function normalizeWord(raw: string): string {
-  return raw
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return normalizeComparableText(raw);
 }
 
 export function pickFallbackSecret(
@@ -384,12 +380,17 @@ export function sanitizeSpoilerNote(
 ): string | undefined {
   if (!note || !note.trim()) return undefined;
   const normalizedNote = normalizeWord(note);
+  const compactNote = normalizedNote.replace(/\s+/g, '');
   const forbidden = [target.word, ...target.aliases]
     .map(normalizeWord)
     .filter((w) => w.length >= 2);
 
   for (const term of forbidden) {
-    if (normalizedNote.includes(term)) {
+    const compactTerm = term.replace(/\s+/g, '');
+    if (
+      normalizedNote.includes(term) ||
+      (compactTerm.length >= 3 && compactNote.includes(compactTerm))
+    ) {
       return undefined;
     }
   }

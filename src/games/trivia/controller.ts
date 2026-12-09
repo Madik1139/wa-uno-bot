@@ -1,3 +1,4 @@
+import { GameRulesCache } from '../../core/rulesCache.js';
 import type { BotIncomingContext, BotServices } from '../../core/botServices.js';
 import type { GameModule } from '../../core/gameModule.js';
 import { SessionStore, SessionStoreError } from '../../core/sessionStore.js';
@@ -33,7 +34,6 @@ export interface TriviaControllerOptions {
   rng?: () => number;
 }
 
-const DEFAULT_QUESTION_TIMEOUT_MS = 25_000;
 const DEFAULT_NEXT_QUESTION_DELAY_MS = 3_000;
 
 /**
@@ -46,7 +46,7 @@ export class TriviaController implements GameModule {
 
   private readonly services: BotServices;
   private readonly store = new SessionStore<TriviaSession>();
-  private readonly savedRules = new Map<string, TriviaRules>();
+  private readonly rulesCache: GameRulesCache<TriviaRules>;
   private readonly questionTimeoutMsOverride?: number;
   private readonly nextQuestionDelayMs: number;
   private readonly rng: () => number;
@@ -57,22 +57,20 @@ export class TriviaController implements GameModule {
     this.nextQuestionDelayMs =
       options.nextQuestionDelayMs ?? DEFAULT_NEXT_QUESTION_DELAY_MS;
     this.rng = options.rng ?? Math.random;
+    this.rulesCache = new GameRulesCache(
+      this.id,
+      DEFAULT_TRIVIA_RULES,
+      (base, patch) => getEffectiveTriviaRules({ rules: { ...base, ...patch } }),
+      () => this.services.stats,
+    );
   }
 
   private getSavedRules(chatJid: string): TriviaRules {
-    const cached = this.savedRules.get(chatJid);
-    if (cached) return cached;
-    const fromDb = this.services.stats?.getGameRules<TriviaRules>(chatJid, this.id);
-    const effective = getEffectiveTriviaRules(fromDb);
-    if (fromDb) {
-      this.savedRules.set(chatJid, effective);
-    }
-    return effective;
+    return this.rulesCache.get(chatJid);
   }
 
   private saveRules(chatJid: string, rules: TriviaRules): void {
-    this.savedRules.set(chatJid, rules);
-    this.services.stats?.saveGameRules(chatJid, this.id, rules);
+    this.rulesCache.save(chatJid, rules);
   }
 
   private getQuestionTimeoutMs(session?: TriviaSession): number {
@@ -106,6 +104,7 @@ export class TriviaController implements GameModule {
   }
 
   clearAll(): void {
+    this.rulesCache.clear();
     this.store.clearAll();
   }
 
@@ -237,13 +236,34 @@ export class TriviaController implements GameModule {
     chatJid: string,
     stoppedEarly: boolean,
   ): Promise<void> {
-    const finalSession = this.store.get(chatJid);
-    if (!finalSession) return;
-
-    this.store.delete(chatJid);
+    let finalSession: TriviaSession | undefined;
+    try {
+      finalSession = await this.store.deleteWithLock(chatJid);
+    } catch (err) {
+      if (err instanceof SessionStoreError && err.code === 'SESSION_NOT_FOUND') {
+        return;
+      }
+      if (err instanceof SessionStoreError && err.code === 'SESSION_BUSY') {
+        finalSession = this.store.get(chatJid);
+        if (!finalSession) return;
+        this.store.delete(chatJid);
+      } else {
+        throw err;
+      }
+    }
+    if (!finalSession || finalSession.status === 'PREPARING') {
+      if (stoppedEarly) {
+        await this.services.enqueueText(
+          chatJid,
+          '🛑 *Kuis Trivia Dihentikan.* Sesi kuis telah ditutup.',
+        );
+      }
+      return;
+    }
 
     const standings = getTriviaStandings(finalSession);
-    if (!stoppedEarly && standings.length > 0 && this.services.stats) {
+    const isGroupChat = chatJid.endsWith('@g.us');
+    if (!stoppedEarly && isGroupChat && standings.length > 0 && this.services.stats) {
       const topPoints = standings[0].points;
       try {
         this.services.stats.recordMinigameResult({
@@ -287,38 +307,71 @@ export class TriviaController implements GameModule {
       const hasExplicitCount = /\s+\d+$/.test(ctx.text.trim());
       const count = hasExplicitCount ? cmd.count : rules.defaultCount;
 
-      await this.services.enqueueText(
-        chatJid,
-        `🧠 Menyiapkan *${count} soal* kuis topik *${cmd.topic}*...`,
-      );
-
-      const { questions, source } = await this.fetchQuestions(cmd.topic, count);
-      if (this.store.has(chatJid)) {
-        return true;
-      }
-
-      const session = createTriviaSession(
+      const placeholder = createTriviaSession(
         chatJid,
         ctx.senderJid,
         ctx.senderName,
         cmd.topic,
-        questions,
-        source,
+        getFallbackTriviaQuestions(cmd.topic, count, this.rng),
+        'local',
         this.services.nowFn(),
         rules,
       );
-      this.store.set(chatJid, session);
+      placeholder.status = 'PREPARING';
+      this.store.set(chatJid, placeholder);
+      const startEpoch = this.store.getEpoch(chatJid);
 
-      await this.services.enqueueText(
-        chatJid,
-        formatTriviaQuestionMessage(
-          session,
-          session.questions[0],
-          prefix,
-          Math.round(this.getQuestionTimeoutMs(session) / 1000),
-        ),
-      );
-      this.scheduleQuestionTimer(chatJid, 0);
+      try {
+        await this.services.enqueueText(
+          chatJid,
+          `🧠 Menyiapkan *${count} soal* kuis topik *${cmd.topic}*...`,
+        );
+
+        const { questions, source } = await this.fetchQuestions(cmd.topic, count);
+
+        const startedSession = await this.store.withLock(chatJid, (current) => {
+          if (
+            this.store.getEpoch(chatJid) !== startEpoch ||
+            current.status !== 'PREPARING'
+          ) {
+            return null;
+          }
+          const ready = createTriviaSession(
+            chatJid,
+            ctx.senderJid,
+            ctx.senderName,
+            cmd.topic,
+            questions,
+            source,
+            this.services.nowFn(),
+            rules,
+          );
+          this.store.set(chatJid, ready);
+          return ready;
+        });
+
+        if (!startedSession) {
+          return true;
+        }
+
+        await this.services.enqueueText(
+          chatJid,
+          formatTriviaQuestionMessage(
+            startedSession,
+            startedSession.questions[0],
+            prefix,
+            Math.round(this.getQuestionTimeoutMs(startedSession) / 1000),
+          ),
+        );
+        this.scheduleQuestionTimer(chatJid, 0);
+      } catch (err) {
+        if (this.store.getEpoch(chatJid) === startEpoch) {
+          await this.store.deleteWithLock(chatJid).catch(() => {});
+        }
+        if (!(err instanceof SessionStoreError)) {
+          this.services.onError?.('trivia.start', err);
+        }
+      }
       return true;
     }
 
@@ -430,7 +483,7 @@ export class TriviaController implements GameModule {
           } else {
             await this.services.enqueueText(
               chatJid,
-              `✅ Jawaban *${ctx.senderName}* tercatat benar (+${answerOutcome.result.pointsAwarded} poin)! Menunggu waktu habis untuk pemain lain.`,
+              `📩 Jawaban *${ctx.senderName}* sudah tercatat! Menunggu waktu habis untuk pemain lain.`,
               [ctx.senderJid],
             );
           }
@@ -468,7 +521,15 @@ export class TriviaController implements GameModule {
     if (session) {
       await this.services.enqueueText(
         chatJid,
-        '⚠️ Aturan Kuis Trivia tidak bisa diubah saat sesi sedang berlangsung. Ubah setelah sesi selesai dengan `.rule kuis <opsi> <nilai>`.',
+        `⚠️ Aturan Kuis Trivia tidak bisa diubah saat sesi sedang berlangsung. Ubah setelah sesi selesai dengan \`${prefix}rule kuis <opsi> <nilai>\`.`,
+      );
+      return true;
+    }
+
+    if (ctx.isGroup && !ctx.isGroupAdmin) {
+      await this.services.enqueueText(
+        chatJid,
+        '🚫 Hanya Admin Grup yang dapat mengubah aturan default Kuis Trivia di grup ini.',
       );
       return true;
     }

@@ -1,4 +1,9 @@
-import { getCurrentTrickLeaderPlay, getLegalCangkulanCards } from './engine.js';
+import { formatMention } from '../../core/botIdentity.js';
+import {
+  getCurrentTrickLeaderPlay,
+  getEffectiveCangkulanRules,
+  getLegalCangkulanCards,
+} from './engine.js';
 import type {
   CangkulanPlayer,
   CangkulanRules,
@@ -40,19 +45,20 @@ export function formatCangkulanLobby(
 ): string {
   const host =
     session.players.find((p) => p.jid === session.hostJid) ?? session.players[0];
+  const rules = getEffectiveCangkulanRules(session);
   const playerLines = session.players
     .map((p, idx) => `${idx + 1}. ${p.isBot ? `🤖 ${p.name}` : p.name}`)
     .join('\n');
 
   return [
     '🃏 *MEJA REMI CANGKULAN DIBUKA!*',
-    `Host: @${host.name}`,
-    `Kartu Awal: *${session.initialHandSize} lembar*`,
+    `Host: ${formatMention(host.jid, host.name, host.isBot)}`,
+    `Aturan: *${rules.initialHandSize} lembar*, *${rules.turnTimeoutSec} detik/giliran* (As ${rules.aceMode === 'low' ? 'Terendah' : 'Tertinggi'})`,
     `Pemain (${session.players.length}/6):`,
     playerLines,
     '',
     `• Ketik \`${prefix}join\` untuk ikut (2–6 pemain)`,
-    `• Ketik \`${prefix}addbot [1-5]\` untuk tambah Bot AI`,
+    `• Ketik \`${prefix}addbot [1-5]\` untuk tambah Bot AI | \`${prefix}rule\` untuk atur aturan`,
     `• Ketik \`${prefix}start\` untuk mulai, atau \`${prefix}stop\` untuk batal`,
   ].join('\n');
 }
@@ -105,7 +111,10 @@ export function formatCangkulanTurn(
   headerNote?: string,
 ): string {
   const current = session.players[session.turnIndex];
-  const leaderPlay = getCurrentTrickLeaderPlay(session.trickPlays);
+  const leaderPlay = getCurrentTrickLeaderPlay(
+    session.trickPlays,
+    getEffectiveCangkulanRules(session).aceMode,
+  );
 
   const lines: string[] = [];
   if (headerNote) {
@@ -145,15 +154,16 @@ export function formatCangkulanTurn(
     })
     .join('\n');
 
+  const turnSec = getEffectiveCangkulanRules(session).turnTimeoutSec;
   lines.push(
     '',
     '👥 *Sisa Kartu:*',
     playerCounts,
     '',
-    `👉 *Giliran:* @${current.name}`,
+    `👉 *Giliran:* ${formatMention(current.jid, current.name, current.isBot)}`,
     session.activeSuit === null
-      ? `_Bebas buang kartu apa saja! Ketik \`${prefix}1\` atau \`${prefix}as sekop\` — 45 detik_`
-      : `_Keluarkan ${formatSuitLabel(session.activeSuit)} (\`${prefix}1\` / \`${prefix}10 hati\`), atau \`${prefix}cangkul\` (\`${prefix}d\`) jika tidak punya — 45 detik_`,
+      ? `_Bebas buang kartu apa saja! Ketik \`${prefix}1\` atau \`${prefix}as sekop\` — ${turnSec} detik_`
+      : `_Keluarkan ${formatSuitLabel(session.activeSuit)} (\`${prefix}1\` / \`${prefix}10 hati\`), atau \`${prefix}cangkul\` (\`${prefix}d\`) jika tidak punya — ${turnSec} detik_`,
   );
 
   return lines.join('\n');
@@ -166,10 +176,11 @@ export function formatCangkulanWinner(
   const res = session.winResult;
   if (!res) return '🏆 Permainan Remi Cangkulan selesai!';
 
+  const winnerTag = `*${res.winnerName}* (${formatMention(res.winnerJid, res.winnerName)})`;
   const subtitle =
     res.reason === 'empty_hand'
-      ? `Selamat kepada *@${res.winnerName}* berhasil menghabiskan semua kartunya paling cepat!`
-      : `*@${res.winnerName}* menang karena lawan mengundurkan diri!`;
+      ? `Selamat kepada ${winnerTag} berhasil menghabiskan semua kartunya paling cepat!`
+      : `${winnerTag} menang karena lawan mengundurkan diri!`;
 
   const standingsText = res.standings
     .map((s, idx) => {

@@ -44,6 +44,29 @@ erDiagram
         boolean is_winner
     }
 
+    GROUP_RULES {
+        string group_jid PK
+        string rules_json
+        datetime updated_at
+    }
+
+    MINIGAME_STATS {
+        string player_jid PK
+        string game_type PK
+        string push_name
+        int total_matches
+        int total_wins
+        int total_points
+        datetime last_played_at
+    }
+
+    GAME_RULES {
+        string chat_jid PK
+        string game_id PK
+        string rules_json
+        datetime updated_at
+    }
+
     GROUP_SESSION ||--o{ GAME_MATCH : "menyelenggarakan"
     GAME_MATCH ||--|{ MATCH_PARTICIPANT : "diikuti_oleh"
     PLAYER_PROFILE ||--o{ MATCH_PARTICIPANT : "berpartisipasi_dalam"

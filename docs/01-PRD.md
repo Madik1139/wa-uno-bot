@@ -14,7 +14,7 @@
 - **FR-03 Validasi Aturan Kartu:** Sistem hanya menerima kartu yang cocok berdasarkan **warna**, **angka/simbol**, atau kartu **Wild**, serta menolak input di luar giliran pemain.
 - **FR-04 Efek Kartu Spesial:** Mendukung penuh kartu `Skip`, `Reverse` (pada 2 pemain bertindak seperti `Skip`), `Draw Two (+2)`, `Wild`, dan `Wild Draw Four (+4)` beserta pemilihan warna baru.
 - **FR-05 Penalti Lupa UNO:** Pemain yang menyisakan 1 kartu wajib mengetik `.uno!`. Jika lawan mengetik `.catch` sebelum pemain tersebut melapor, sistem memberi penalti +2 kartu.
-- **FR-06 Proteksi Anti-AFK:** Setiap giliran memiliki batas waktu 45 detik. Jika habis, bot otomatis menarik 1 kartu (`auto-draw`) dan memindahkan giliran.
+- **FR-06 Proteksi Anti-AFK:** Setiap giliran memiliki batas waktu 45 detik (dapat dikonfigurasi). Secara default bot menjalankan `auto_play` (atau `auto_draw` sesuai konfigurasi `AFK_MODE` / `.rule afk`) dan memindahkan giliran.
 - **FR-07 Daur Ulang Dek:** Jika tumpukan ambil (`drawPile`) habis, seluruh tumpukan buang (`discardPile`) kecuali kartu teratas dikocok ulang menjadi dek baru.
 
 ## 4. Kebutuhan Non-Fungsional (*Non-Functional Requirements*)
@@ -42,5 +42,6 @@
 | `.rank [game]` | Grup / DM | Semua pengguna | Melihat statistik & peringkat pribadi per game. |
 | `.leaderboard [game\|all]` | Grup / DM | Semua pengguna | Menampilkan Top 10 pemain per game atau gabungan (`.lb all`). |
 | `.ai <pertanyaan>` | Grup / DM | Semua pengguna | Bertanya ke asisten AI Gemini (`.ai reset` untuk menghapus memori chat). |
+| `.tanya <pertanyaan>` | Grup / DM | Pemain Tebak Kata | Mengajukan pertanyaan Ya/Tidak pada sesi Tebak Kata / 20 Pertanyaan aktif. |
 | `.help [game]` | Grup / DM | Semua pengguna | Menampilkan panduan utama atau panduan detail per game. |
 | `.domino`, `.cangkulan`, `.kuis`, `.tebakkata`, `.undercover` | Grup (dan DM untuk Kuis/Tebak Kata) | Semua pengguna | Membuka sesi modul game tambahan sesuai aturan *1 chat = 1 sesi aktif*. |

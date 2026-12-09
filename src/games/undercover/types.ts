@@ -2,6 +2,7 @@ export type UndercoverRole = 'civilian' | 'undercover' | 'mr_white';
 
 export type UndercoverPhase =
   | 'LOBBY'
+  | 'DEALING'
   | 'CLUE_PHASE'
   | 'VOTING_PHASE'
   | 'MR_WHITE_GUESS'
@@ -43,6 +44,7 @@ export interface UndercoverClueEntry {
 
 export interface UndercoverSession {
   groupJid: string;
+  groupName?: string;
   hostJid: string;
   theme?: string;
   source?: 'ai' | 'local';
@@ -54,6 +56,7 @@ export interface UndercoverSession {
   clueTurnIndex: number;
   clues: UndercoverClueEntry[];
   votes: Record<string, string>; // voterJid -> targetJid
+  consecutiveTies?: number;
   pendingMrWhiteJid?: string;
   winningFaction?: UndercoverFaction;
   rules?: UndercoverRules;

@@ -17,6 +17,11 @@ export function formatTwentyQuestionsStart(
   prefix: string,
 ): string {
   const sourceBadge = session.source === 'ai' ? '✨ AI Game Master' : '📚 Mode Lokal';
+  const maxHints = session.maxHints ?? MAX_HINTS;
+  const hintLine =
+    maxHints > 0
+      ? `• Minta petunjuk: \`${prefix}hint\` (maks ${maxHints}x)`
+      : `• Petunjuk: _(nonaktif pada sesi ini)_`;
   return [
     `🔮 *TEBAK KATA (20 PERTANYAAN)* [${sourceBadge}]`,
     `Kategori: *${session.target.category}*`,
@@ -24,7 +29,7 @@ export function formatTwentyQuestionsStart(
     '',
     `• Tanya Ya/Tidak: \`${prefix}tanya apakah ini hewan?\` (atau \`${prefix}q ...\`)`,
     `• Tebak langsung: \`${prefix}tebak kucing\` (atau \`${prefix}g ...\`)`,
-    `• Minta petunjuk: \`${prefix}hint\` (maks ${session.maxHints ?? MAX_HINTS}x)`,
+    hintLine,
     `• Menyerah: \`${prefix}nyerah\` / \`${prefix}stop\``,
   ].join('\n');
 }
@@ -66,10 +71,11 @@ export function formatTwentyQuestionsWrongGuess(
 export function formatTwentyQuestionsReveal(
   word: string,
   reason: 'exhausted' | 'give_up' | 'timeout',
+  maxQuestions = 20,
 ): string {
   const header =
     reason === 'exhausted'
-      ? '⌛ *Kuota 20 pertanyaan habis!*'
+      ? `⌛ *Kuota ${maxQuestions} pertanyaan habis!*`
       : reason === 'timeout'
         ? '⌛ *Sesi Tebak Kata ditutup karena tidak ada aktivitas.*'
         : '🏳️ *Permainan Tebak Kata diakhiri!*';

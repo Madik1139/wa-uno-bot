@@ -1,6 +1,6 @@
 import type { LockableSession } from '../../core/sessionStore.js';
 
-export type CangkulanPhase = 'LOBBY' | 'PLAYING' | 'FINISHED';
+export type CangkulanPhase = 'LOBBY' | 'DEALING' | 'PLAYING' | 'FINISHED';
 
 export type CangkulanDrawMode = 'until_match' | 'max3' | 'one';
 
@@ -72,6 +72,7 @@ export interface CangkulanWinResult {
 
 export interface CangkulanSession extends LockableSession {
   groupJid: string;
+  groupName?: string;
   hostJid: string;
   phase: CangkulanPhase;
   initialHandSize: number;

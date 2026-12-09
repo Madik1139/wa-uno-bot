@@ -21,6 +21,18 @@ export interface LockableSession {
 export class SessionStore<TSession extends LockableSession> {
   private readonly sessions = new Map<string, TSession>();
   private readonly timers = new Map<string, Map<string, NodeJS.Timeout>>();
+  /**
+   * Generation counter per chat. A new epoch starts whenever a session is created
+   * for a chat that had none, so timers from an older (deleted) session never fire
+   * against a newer session in the same chat.
+   */
+  private readonly epochs = new Map<string, number>();
+  private epochCounter = 0;
+  private readonly onTimerError?: (key: string, err: unknown) => void;
+
+  constructor(options: { onTimerError?: (key: string, err: unknown) => void } = {}) {
+    this.onTimerError = options.onTimerError;
+  }
 
   get(chatJid: string): TSession | undefined {
     return this.sessions.get(chatJid);
@@ -31,12 +43,38 @@ export class SessionStore<TSession extends LockableSession> {
   }
 
   set(chatJid: string, session: TSession): void {
+    if (!this.sessions.has(chatJid)) {
+      this.epochCounter += 1;
+      this.epochs.set(chatJid, this.epochCounter);
+    }
     this.sessions.set(chatJid, session);
+  }
+
+  /** Returns the current session generation for a chat (undefined if no session). */
+  getEpoch(chatJid: string): number | undefined {
+    return this.epochs.get(chatJid);
   }
 
   delete(chatJid: string): boolean {
     this.clearAllTimers(chatJid);
+    this.epochs.delete(chatJid);
     return this.sessions.delete(chatJid);
+  }
+
+  /**
+   * Deletes a session while holding its `isProcessing` lock (AGENTS.md Rule 3).
+   * Returns the removed session, or `undefined` if `predicate` rejected it.
+   * Throws `SessionStoreError` (`SESSION_NOT_FOUND` / `SESSION_BUSY`) like `withLock`.
+   */
+  async deleteWithLock(
+    chatJid: string,
+    predicate?: (session: TSession) => boolean,
+  ): Promise<TSession | undefined> {
+    return this.withLock(chatJid, (session) => {
+      if (predicate && !predicate(session)) return undefined;
+      this.delete(chatJid);
+      return session;
+    });
   }
 
   list(): Array<[string, TSession]> {
@@ -77,6 +115,10 @@ export class SessionStore<TSession extends LockableSession> {
     callback: () => Promise<void> | void,
   ): void {
     this.clearTimer(chatJid, key);
+    // Never attach timers to a session that was already deleted (e.g. `.stop`
+    // happened while the caller was awaiting an outgoing message).
+    if (!this.sessions.has(chatJid)) return;
+    const epoch = this.epochs.get(chatJid);
     let chatTimers = this.timers.get(chatJid);
     if (!chatTimers) {
       chatTimers = new Map<string, NodeJS.Timeout>();
@@ -91,9 +133,15 @@ export class SessionStore<TSession extends LockableSession> {
           this.timers.delete(chatJid);
         }
       }
-      void Promise.resolve(callback()).catch(() => {
-        // Prevent unhandled rejection from timer callbacks
-      });
+      if (this.epochs.get(chatJid) !== epoch) return;
+      try {
+        void Promise.resolve(callback()).catch((err) => {
+          // Prevent unhandled rejection from timer callbacks, but surface it for logging
+          this.onTimerError?.(key, err);
+        });
+      } catch (err) {
+        this.onTimerError?.(key, err);
+      }
     }, delayMs);
 
     chatTimers.set(key, timer);
@@ -129,5 +177,6 @@ export class SessionStore<TSession extends LockableSession> {
     }
     this.timers.clear();
     this.sessions.clear();
+    this.epochs.clear();
   }
 }

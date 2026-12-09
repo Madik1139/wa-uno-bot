@@ -34,6 +34,7 @@ export interface RoomRules {
 
 export interface GameRoom {
   groupJid: string;
+  groupName?: string;
   status: 'LOBBY' | 'DEALING' | 'PLAYING' | 'FINISHED';
   hostJid: string;
   players: Player[];

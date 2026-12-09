@@ -1,4 +1,5 @@
-import { BOT_JID_PREFIX } from '../../engine/unoEngine.js';
+import { BOT_JID_PREFIX } from '../../core/botIdentity.js';
+import { shuffleArray } from '../../core/utils.js';
 import type {
   DominoDrawMode,
   DominoFirstTurnMode,
@@ -94,12 +95,7 @@ export function createDominoDeck(): DominoTile[] {
 }
 
 export function shuffleTiles<T>(items: readonly T[], rng: () => number = Math.random): T[] {
-  const arr = [...items];
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
+  return shuffleArray(items, rng);
 }
 
 export function tilePipSum(tile: DominoTile): number {
@@ -701,7 +697,12 @@ export function drawOrPassDomino(
     updatedAt: now,
   };
 
-  if (nextConsecutivePasses >= nextPlayers.length || isBoardDeadlocked(nextSession)) {
+  const canDeadlockByPasses =
+    rules.drawMode === 'pass' || nextSession.boneyard.length === 0;
+  if (
+    (canDeadlockByPasses && nextConsecutivePasses >= nextPlayers.length) ||
+    isBoardDeadlocked(nextSession)
+  ) {
     nextSession = resolveDeadlock(nextSession, now);
     return {
       session: nextSession,

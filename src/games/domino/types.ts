@@ -1,6 +1,6 @@
 import type { LockableSession } from '../../core/sessionStore.js';
 
-export type DominoPhase = 'LOBBY' | 'PLAYING' | 'FINISHED';
+export type DominoPhase = 'LOBBY' | 'DEALING' | 'PLAYING' | 'FINISHED';
 
 export type DominoSide = 'left' | 'right';
 
@@ -43,6 +43,7 @@ export interface DominoWinResult {
 
 export interface DominoSession extends LockableSession {
   groupJid: string;
+  groupName?: string;
   hostJid: string;
   phase: DominoPhase;
   players: DominoPlayer[];

@@ -661,7 +661,7 @@ describe('UnoBotController End-to-End Flow (Milestone 4 DoD)', () => {
       chatJid: 'g1@g.us',
       senderJid: 'p1@s.whatsapp.net',
       senderName: 'Andi',
-      text: '.tanya lagi',
+      text: '.ai lagi',
       isGroup: true,
     });
     expect(sentTexts).toHaveLength(1);
@@ -1861,11 +1861,20 @@ describe('UnoBotController End-to-End Flow (Milestone 4 DoD)', () => {
 
   it('answers AI questions using replied/quoted message context and supports direct reply to bot without .ai', async () => {
     const sentTexts: Array<{ jid: string; text: string }> = [];
-    const capturedCalls: Array<{ prompt: string; context?: string }> = [];
+    const capturedCalls: Array<{
+      prompt: string;
+      context?: string;
+      quoted?: { text: string; isBot?: boolean };
+    }> = [];
     const askMock = vi.fn(
-      async (prompt: string, _sender: string, opts?: string | { context?: string }) => {
+      async (
+        prompt: string,
+        _sender: string,
+        opts?: string | { context?: string; quoted?: { text: string; isBot?: boolean } },
+      ) => {
         const context = typeof opts === 'object' ? opts.context : undefined;
-        capturedCalls.push({ prompt, context });
+        const quoted = typeof opts === 'object' ? opts.quoted : undefined;
+        capturedCalls.push({ prompt, context, quoted });
         return `Balas:${prompt}`;
       },
     );
@@ -1885,7 +1894,7 @@ describe('UnoBotController End-to-End Flow (Milestone 4 DoD)', () => {
       aiClient: { ask: askMock },
     });
 
-    // 1. Replying to another user's message with .ai includes quoted text in context
+    // 1. Replying to another user's message with .ai passes quoted text via options.quoted (NOT systemInstruction context)
     await controller.handleMessage({
       chatJid: 'g-reply@g.us',
       senderJid: 'p1@s.whatsapp.net',
@@ -1897,8 +1906,9 @@ describe('UnoBotController End-to-End Flow (Milestone 4 DoD)', () => {
     });
     expect(askMock).toHaveBeenCalledTimes(1);
     expect(capturedCalls[0].prompt).toBe('maksud kalimat ini apa?');
-    expect(capturedCalls[0].context).toContain('[PESAN YANG DI-REPLY PENGGUNA]');
-    expect(capturedCalls[0].context).toContain('Server mengalami timeout 504');
+    expect(capturedCalls[0].context).not.toContain('Server mengalami timeout 504');
+    expect(capturedCalls[0].quoted?.text).toContain('Server mengalami timeout 504');
+    expect(capturedCalls[0].quoted?.isBot).toBe(false);
     expect(sentTexts.at(-1)?.text).toContain('🤖 Balas:maksud kalimat ini apa?');
 
     // 2. Replying to a message with bare ".ai" still triggers AI using quoted text
@@ -1912,7 +1922,7 @@ describe('UnoBotController End-to-End Flow (Milestone 4 DoD)', () => {
       isReplyingToBot: false,
     });
     expect(askMock).toHaveBeenCalledTimes(2);
-    expect(capturedCalls[1].context).toContain('Apa bedanya TCP dan UDP?');
+    expect(capturedCalls[1].quoted?.text).toContain('Apa bedanya TCP dan UDP?');
 
     // 3. Direct reply to bot message in group WITHOUT .ai or @mention triggers AI
     await controller.handleMessage({
@@ -1926,8 +1936,8 @@ describe('UnoBotController End-to-End Flow (Milestone 4 DoD)', () => {
     });
     expect(askMock).toHaveBeenCalledTimes(3);
     expect(capturedCalls[2].prompt).toBe('bisa kasih contoh lebih singkat?');
-    expect(capturedCalls[2].context).toContain('Bot (kamu sendiri)');
-    expect(capturedCalls[2].context).toContain('TCP bersifat connection-oriented');
+    expect(capturedCalls[2].quoted?.isBot).toBe(true);
+    expect(capturedCalls[2].quoted?.text).toContain('TCP bersifat connection-oriented');
 
     // 4. Direct reply to bot message in DM WITHOUT .ai triggers AI
     await controller.handleMessage({
@@ -1941,7 +1951,7 @@ describe('UnoBotController End-to-End Flow (Milestone 4 DoD)', () => {
     });
     expect(askMock).toHaveBeenCalledTimes(4);
     expect(capturedCalls[3].prompt).toBe('lanjutin dong');
-    expect(capturedCalls[3].context).toContain('Berikut ringkasan langkah pertama');
+    expect(capturedCalls[3].quoted?.text).toContain('Berikut ringkasan langkah pertama');
 
     // 5. Replying to a non-bot message without .ai or @mention does NOT trigger AI
     await controller.handleMessage({

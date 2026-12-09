@@ -264,7 +264,8 @@ export function canPlayCard(card: Card, topCard: Card): boolean {
   return card.color === activeColor || card.value === topCard.value;
 }
 
-export const BOT_JID_PREFIX = 'bot_uno_';
+import { BOT_JID_PREFIX } from '../core/botIdentity.js';
+export { BOT_JID_PREFIX };
 
 /**
  * Checks whether a player is an AI bot player.
@@ -543,6 +544,9 @@ export function startGame(room: GameRoom, rng: () => number = Math.random): Game
 
   const nextRoom = cloneRoom(room);
   const rules = getEffectiveRules(nextRoom);
+  if (nextRoom.players.length * rules.initialHandSize > 100) {
+    throw new UnoEngineError('INVALID_RULE_VALUE');
+  }
   let deck = shuffleDeck(createDeck(), rng);
 
   for (const player of nextRoom.players) {
@@ -660,7 +664,8 @@ export function playCard(
       const removedIndex = nextRoom.turnIndex;
       nextRoom.players.splice(removedIndex, 1);
       if (nextRoom.hostJid === player.jid) {
-        nextRoom.hostJid = nextRoom.players[0].jid;
+        const nextHost = nextRoom.players.find((p) => !isBotPlayer(p)) ?? nextRoom.players[0];
+        nextRoom.hostJid = nextHost.jid;
       }
       if (playedCard.value === 'reverse') {
         nextRoom.direction = nextRoom.direction === 1 ? -1 : 1;
@@ -839,7 +844,8 @@ export function playComboCards(
       const removedIndex = nextRoom.turnIndex;
       nextRoom.players.splice(removedIndex, 1);
       if (nextRoom.hostJid === player.jid) {
-        nextRoom.hostJid = nextRoom.players[0].jid;
+        const nextHost = nextRoom.players.find((p) => !isBotPlayer(p)) ?? nextRoom.players[0];
+        nextRoom.hostJid = nextHost.jid;
       }
       if (sharedValue === 'reverse' && playedCards.length % 2 === 1) {
         nextRoom.direction = nextRoom.direction === 1 ? -1 : 1;
@@ -1093,20 +1099,22 @@ export function forfeitPlayer(room: GameRoom, playerJid: string): ForfeitResult 
   }
 
   if (nextRoom.hostJid === playerJid && nextRoom.players.length > 0) {
-    nextRoom.hostJid = nextRoom.players[0].jid;
+    const nextHost = nextRoom.players.find((p) => !isBotPlayer(p)) ?? nextRoom.players[0];
+    nextRoom.hostJid = nextHost.jid;
   }
 
   if (nextRoom.players.length === 1) {
-    const winner = nextRoom.players[0];
+    const lastStanding = nextRoom.players[0];
+    const overallWinner = nextRoom.finishedPlayers?.[0] ?? lastStanding;
     nextRoom.status = 'FINISHED';
-    nextRoom.winnerJid = winner.jid;
+    nextRoom.winnerJid = overallWinner.jid;
     nextRoom.turnIndex = 0;
     nextRoom.pendingDrawStack = 0;
     nextRoom.updatedAt = Date.now();
     return {
       room: nextRoom,
       forfeitedPlayer: removed,
-      winner: clonePlayer(winner),
+      winner: clonePlayer(overallWinner),
     };
   }
 

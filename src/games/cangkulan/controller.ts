@@ -1,3 +1,4 @@
+import { GameRulesCache } from '../../core/rulesCache.js';
 import type { BotIncomingContext, BotServices } from '../../core/botServices.js';
 import type { GameModule } from '../../core/gameModule.js';
 import { SessionStore, SessionStoreError } from '../../core/sessionStore.js';
@@ -42,7 +43,6 @@ export interface CangkulanControllerOptions {
 }
 
 const DEFAULT_LOBBY_TIMEOUT_MS = 5 * 60 * 1000;
-const DEFAULT_TURN_TIMEOUT_MS = 45_000;
 
 /**
  * Isolated GameModule controller for Remi Cangkulan.
@@ -54,7 +54,7 @@ export class CangkulanController implements GameModule {
 
   private readonly services: BotServices;
   private readonly store = new SessionStore<CangkulanSession>();
-  private readonly savedGroupRules = new Map<string, CangkulanRules>();
+  private readonly rulesCache: GameRulesCache<CangkulanRules>;
   private readonly lobbyTimeoutMs: number;
   private readonly turnTimeoutMsOverride?: number;
   private readonly rng: () => number;
@@ -64,22 +64,20 @@ export class CangkulanController implements GameModule {
     this.lobbyTimeoutMs = options.lobbyTimeoutMs ?? DEFAULT_LOBBY_TIMEOUT_MS;
     this.turnTimeoutMsOverride = options.turnTimeoutMs;
     this.rng = options.rng ?? Math.random;
+    this.rulesCache = new GameRulesCache(
+      this.id,
+      DEFAULT_CANGKULAN_RULES,
+      (base, patch) => getEffectiveCangkulanRules({ rules: { ...base, ...patch } }),
+      () => this.services.stats,
+    );
   }
 
   private getSavedRules(chatJid: string): CangkulanRules {
-    const cached = this.savedGroupRules.get(chatJid);
-    if (cached) return cached;
-    const fromDb = this.services.stats?.getGameRules<CangkulanRules>(chatJid, this.id);
-    const effective = getEffectiveCangkulanRules(fromDb);
-    if (fromDb) {
-      this.savedGroupRules.set(chatJid, effective);
-    }
-    return effective;
+    return this.rulesCache.get(chatJid);
   }
 
   private saveRules(chatJid: string, rules: CangkulanRules): void {
-    this.savedGroupRules.set(chatJid, rules);
-    this.services.stats?.saveGameRules(chatJid, this.id, rules);
+    this.rulesCache.save(chatJid, rules);
   }
 
   hasActiveSession(chatJid: string): boolean {
@@ -139,18 +137,27 @@ export class CangkulanController implements GameModule {
   }
 
   clearAll(): void {
+    this.rulesCache.clear();
     this.store.clearAll();
   }
 
   private scheduleLobbyTimeout(groupJid: string): void {
     this.store.setTimer(groupJid, 'lobby', this.lobbyTimeoutMs, async () => {
-      const current = this.store.get(groupJid);
-      if (!current || current.phase !== 'LOBBY') return;
-      this.store.delete(groupJid);
-      await this.services.enqueueText(
-        groupJid,
-        '⌛ Lobi Remi Cangkulan ditutup otomatis karena tidak dimulai dalam 5 menit.',
-      );
+      try {
+        const removed = await this.store.deleteWithLock(
+          groupJid,
+          (s) => s.phase === 'LOBBY',
+        );
+        if (!removed) return;
+        await this.services.enqueueText(
+          groupJid,
+          '⌛ Lobi Remi Cangkulan ditutup otomatis karena tidak dimulai dalam 5 menit.',
+        );
+      } catch (err) {
+        if (!(err instanceof SessionStoreError)) {
+          this.services.onError?.('cangkulan.lobbyTimeout', err);
+        }
+      }
     });
   }
 
@@ -195,6 +202,8 @@ export class CangkulanController implements GameModule {
   ): Promise<void> {
     const session = this.store.get(groupJid);
     if (!session || session.phase !== 'PLAYING') return;
+    const expectedTurnCount = session.turnCount;
+    const expectedEpoch = this.store.getEpoch(groupJid);
 
     const current = session.players[session.turnIndex];
     const prefix = this.services.getPrefix();
@@ -211,18 +220,37 @@ export class CangkulanController implements GameModule {
       ),
       current && !current.isBot ? [current.jid] : undefined,
     );
+    const latest = this.store.get(groupJid);
+    if (
+      !latest ||
+      latest.phase !== 'PLAYING' ||
+      latest.turnCount !== expectedTurnCount ||
+      this.store.getEpoch(groupJid) !== expectedEpoch
+    ) {
+      return;
+    }
     this.scheduleTurnOrBot(groupJid, groupLabel);
   }
 
-  private recordStats(session: CangkulanSession): void {
+  private recordStats(
+    session: CangkulanSession,
+    extraLoser?: { jid: string; name: string },
+  ): void {
     if (!this.services.stats || !session.winResult) return;
     const humanPlayers = session.players.filter((p) => !p.isBot);
-    if (humanPlayers.length === 0) return;
+    const allHumans = [
+      ...humanPlayers.map((p) => ({ jid: p.jid, name: p.name })),
+      ...(extraLoser && !humanPlayers.some((p) => p.jid === extraLoser.jid)
+        ? [extraLoser]
+        : []),
+    ];
+    // Prevent solo vs Bot farming from polluting leaderboard
+    if (allHumans.length < 2) return;
 
     try {
       this.services.stats.recordMinigameResult({
         gameType: this.id,
-        participants: humanPlayers.map((p) => {
+        participants: allHumans.map((p) => {
           const isWinner = p.jid === session.winResult!.winnerJid;
           return {
             jid: p.jid,
@@ -592,7 +620,7 @@ export class CangkulanController implements GameModule {
         const player = session.players.find((p) => p.jid === ctx.senderJid)!;
         await this.services.enqueueText(
           ctx.senderJid,
-          formatCangkulanHandDm(groupJid, session, player, prefix),
+          formatCangkulanHandDm(session.groupName || groupJid, session, player, prefix),
         );
         return true;
       }
@@ -650,6 +678,7 @@ export class CangkulanController implements GameModule {
         this.services.nowFn(),
         this.getSavedRules(groupJid),
       );
+      lobby.groupName = ctx.groupName;
       this.store.set(groupJid, lobby);
       this.scheduleLobbyTimeout(groupJid);
       await this.services.enqueueText(
@@ -682,7 +711,7 @@ export class CangkulanController implements GameModule {
           await this.services.enqueueText(
             groupJid,
             formatCangkulanLobby(updated, prefix),
-            [ctx.senderJid],
+            [updated.hostJid],
           );
           return true;
         }
@@ -711,7 +740,7 @@ export class CangkulanController implements GameModule {
             return true;
           }
           if (res.forfeitWinner) {
-            this.recordStats(res.session);
+            this.recordStats(res.session, { jid: ctx.senderJid, name: ctx.senderName });
             await this.services.enqueueText(
               groupJid,
               formatCangkulanWinner(res.session, prefix),
@@ -723,6 +752,7 @@ export class CangkulanController implements GameModule {
             await this.services.enqueueText(
               groupJid,
               formatCangkulanLobby(res.session, prefix),
+              [res.session.hostJid],
             );
           } else {
             this.store.clearTimer(groupJid, 'turn');
@@ -738,6 +768,15 @@ export class CangkulanController implements GameModule {
         }
 
         case 'addbot': {
+          const current = this.store.get(groupJid);
+          if (!current) return false;
+          if (current.hostJid !== ctx.senderJid && !ctx.isGroupAdmin) {
+            await this.services.enqueueText(
+              groupJid,
+              '🚫 Hanya Host meja atau Admin Grup yang dapat menambahkan Bot AI.',
+            );
+            return true;
+          }
           const res = await this.store.withLock(groupJid, (session) => {
             const added = addCangkulanBots(
               session,
@@ -752,11 +791,21 @@ export class CangkulanController implements GameModule {
             res.addedNames.length > 0
               ? `🤖 Ditambahkan: *${res.addedNames.join(', ')}*\n\n${formatCangkulanLobby(res.session, prefix)}`
               : '⚠️ Meja Remi Cangkulan sudah penuh (maksimal 6 pemain).',
+            res.addedNames.length > 0 ? [res.session.hostJid] : undefined,
           );
           return true;
         }
 
         case 'delbot': {
+          const current = this.store.get(groupJid);
+          if (!current) return false;
+          if (current.hostJid !== ctx.senderJid && !ctx.isGroupAdmin) {
+            await this.services.enqueueText(
+              groupJid,
+              '🚫 Hanya Host meja atau Admin Grup yang dapat menghapus Bot AI.',
+            );
+            return true;
+          }
           const res = await this.store.withLock(groupJid, (session) => {
             const removed = removeCangkulanBot(session, this.services.nowFn());
             this.store.set(groupJid, removed.session);
@@ -767,20 +816,37 @@ export class CangkulanController implements GameModule {
             res.removedName
               ? `🤖 *${res.removedName}* dihapus dari lobi.\n\n${formatCangkulanLobby(res.session, prefix)}`
               : 'ℹ️ Tidak ada Bot AI di lobi Remi Cangkulan.',
+            res.removedName ? [res.session.hostJid] : undefined,
           );
           return true;
         }
 
         case 'start': {
-          const current = this.store.get(groupJid);
-          if (!current || current.phase !== 'LOBBY') {
+          const started = await this.store.withLock(groupJid, (session) => {
+            if (session.phase !== 'LOBBY') {
+              return { status: 'not_lobby' as const };
+            }
+            if (session.hostJid !== ctx.senderJid && !ctx.isGroupAdmin) {
+              return { status: 'forbidden' as const };
+            }
+            const next = startCangkulanGame(
+              session,
+              this.rng,
+              this.services.nowFn(),
+            );
+            this.store.clearTimer(groupJid, 'lobby');
+            this.store.set(groupJid, { ...next, phase: 'DEALING' });
+            return { status: 'ok' as const, session: next };
+          });
+
+          if (started.status === 'not_lobby') {
             await this.services.enqueueText(
               groupJid,
               'ℹ️ Permainan Remi Cangkulan sudah berjalan.',
             );
             return true;
           }
-          if (current.hostJid !== ctx.senderJid && !ctx.isGroupAdmin) {
+          if (started.status === 'forbidden') {
             await this.services.enqueueText(
               groupJid,
               '⚠️ Hanya host lobi atau admin grup yang bisa memulai Remi Cangkulan.',
@@ -788,32 +854,33 @@ export class CangkulanController implements GameModule {
             return true;
           }
 
-          const started = await this.store.withLock(groupJid, (session) => {
-            this.store.clearTimer(groupJid, 'lobby');
-            const next = startCangkulanGame(
-              session,
-              this.rng,
-              this.services.nowFn(),
-            );
-            this.store.set(groupJid, next);
-            return next;
-          });
-
           await this.services.enqueueText(
             groupJid,
-            `🃏 *REMI CANGKULAN DIMULAI!*\n📩 Membagikan ${started.initialHandSize} kartu ke DM masing-masing pemain...`,
+            `🃏 *REMI CANGKULAN DIMULAI!*\n📩 Membagikan ${started.session.initialHandSize} kartu ke DM masing-masing pemain...`,
           );
 
-          for (const player of started.players) {
+          for (const player of started.session.players) {
+            if (!this.store.has(groupJid)) return true;
             if (!player.isBot) {
               await this.services.safeEnqueueDm(
                 player.jid,
                 player.name,
-                formatCangkulanHandDm(groupLabel, started, player, prefix),
+                formatCangkulanHandDm(groupLabel, started.session, player, prefix),
                 groupJid,
               );
             }
           }
+
+          const ready = await this.store.withLock(groupJid, (session) => {
+            if (session.phase !== 'DEALING') return false;
+            this.store.set(groupJid, {
+              ...session,
+              phase: 'PLAYING',
+              updatedAt: this.services.nowFn(),
+            });
+            return true;
+          });
+          if (!ready) return true;
 
           await this.announceTurnAndSchedule(groupJid, groupLabel);
           return true;
@@ -847,16 +914,28 @@ export class CangkulanController implements GameModule {
 
         case 'table': {
           const session = this.store.get(groupJid);
-          if (!session || session.phase !== 'PLAYING') {
+          if (!session) {
             await this.services.enqueueText(
               groupJid,
-              formatCangkulanLobby(session!, prefix),
+              `ℹ️ Belum ada meja Remi Cangkulan aktif. Ketik \`${prefix}cangkulan\` untuk membuka meja.`,
             );
             return true;
           }
+          if (session.phase !== 'PLAYING') {
+            await this.services.enqueueText(
+              groupJid,
+              formatCangkulanLobby(session, prefix),
+              [session.hostJid],
+            );
+            return true;
+          }
+          const currentTablePlayer = session.players[session.turnIndex];
           await this.services.enqueueText(
             groupJid,
             formatCangkulanTurn(session, prefix),
+            currentTablePlayer && !currentTablePlayer.isBot
+              ? [currentTablePlayer.jid]
+              : undefined,
           );
           return true;
         }
@@ -908,6 +987,7 @@ export class CangkulanController implements GameModule {
               updatedPlayer.jid,
               updatedPlayer.name,
               formatCangkulanHandDm(groupLabel, res.session, updatedPlayer, prefix),
+              groupJid,
             );
           }
 
@@ -929,16 +1009,22 @@ export class CangkulanController implements GameModule {
         }
 
         case 'stop': {
-          const current = this.store.get(groupJid);
-          if (!current) return false;
-          if (current.hostJid !== ctx.senderJid && !ctx.isGroupAdmin) {
+          let forbidden = false;
+          const removed = await this.store.deleteWithLock(groupJid, (current) => {
+            if (current.hostJid !== ctx.senderJid && !ctx.isGroupAdmin) {
+              forbidden = true;
+              return false;
+            }
+            return true;
+          });
+          if (forbidden) {
             await this.services.enqueueText(
               groupJid,
               '⚠️ Hanya host atau admin grup yang dapat menghentikan Remi Cangkulan.',
             );
             return true;
           }
-          this.store.delete(groupJid);
+          if (!removed) return false;
           await this.services.enqueueText(
             groupJid,
             '🛑 *Remi Cangkulan Dihentikan.* Meja telah ditutup.',
@@ -1000,6 +1086,12 @@ export class CangkulanController implements GameModule {
         );
         return true;
       }
+    } else if (ctx.isGroup && !ctx.isGroupAdmin) {
+      await this.services.enqueueText(
+        chatJid,
+        '🚫 Hanya Admin Grup yang dapat mengubah aturan default Remi Cangkulan di grup ini.',
+      );
+      return true;
     }
 
     const key = args[0].toLowerCase();
@@ -1062,17 +1154,43 @@ export class CangkulanController implements GameModule {
       return true;
     }
 
-    this.saveRules(chatJid, nextRules);
     if (session) {
-      await this.store.withLock(chatJid, (s) => {
-        this.store.set(chatJid, {
-          ...s,
-          initialHandSize: nextRules!.initialHandSize,
-          rules: nextRules!,
-          updatedAt: this.services.nowFn(),
+      let errMsg: string | null = null;
+      try {
+        await this.store.withLock(chatJid, (s) => {
+          if (s.phase !== 'LOBBY') {
+            errMsg =
+              '⚠️ Aturan Remi Cangkulan hanya bisa diubah sebelum permainan dimulai (saat di lobi).';
+            return;
+          }
+          if (s.hostJid !== ctx.senderJid && !ctx.isGroupAdmin) {
+            errMsg =
+              '🚫 Hanya Host meja atau Admin Grup yang dapat mengubah aturan Remi Cangkulan.';
+            return;
+          }
+          this.store.set(chatJid, {
+            ...s,
+            initialHandSize: nextRules!.initialHandSize,
+            rules: nextRules!,
+            updatedAt: this.services.nowFn(),
+          });
         });
-      });
+      } catch (err) {
+        if (err instanceof SessionStoreError && err.code === 'SESSION_BUSY') {
+          await this.services.enqueueText(
+            chatJid,
+            '⏳ Tunggu sebentar, aksi sebelumnya sedang diproses.',
+          );
+          return true;
+        }
+        throw err;
+      }
+      if (errMsg) {
+        await this.services.enqueueText(chatJid, errMsg);
+        return true;
+      }
     }
+    this.saveRules(chatJid, nextRules);
 
     await this.services.enqueueText(
       chatJid,

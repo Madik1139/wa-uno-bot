@@ -1,4 +1,10 @@
-import { getAlivePlayers, UC_MAX_PLAYERS, UC_MIN_PLAYERS } from './engine.js';
+import { formatMention } from '../../core/botIdentity.js';
+import {
+  getAlivePlayers,
+  getEffectiveUndercoverRules,
+  UC_MAX_PLAYERS,
+  UC_MIN_PLAYERS,
+} from './engine.js';
 import type {
   UndercoverFaction,
   UndercoverPlayer,
@@ -73,10 +79,11 @@ export function formatUndercoverClueTurn(
     session.clues.length === 0
       ? `🎙️ *RONDE ${session.round} — FASE PETUNJUK*`
       : `🎙️ *Giliran Petunjuk (${session.clues.length + 1}/${session.clueOrder.length})*`;
+  const timeoutSec = getEffectiveUndercoverRules(session).phaseTimeoutSec;
   return [
     header,
-    `Giliran: *${currentPlayer.name}*`,
-    `Ketik \`${prefix}clue <petunjuk singkat>\` (45 detik, jangan sebut kata rahasiamu!).`,
+    `Giliran: ${formatMention(currentPlayer.jid, currentPlayer.name, currentPlayer.isBot)}`,
+    `Ketik \`${prefix}clue <petunjuk singkat>\` (${timeoutSec} detik, jangan sebut kata rahasiamu!).`,
   ].join('\n');
 }
 
@@ -87,6 +94,7 @@ export function formatUndercoverVotingPrompt(
   const alive = getAlivePlayers(session);
   const clueLines = session.clues.map((c) => `• *${c.playerName}:* "${c.clue}"`);
   const voteLines = alive.map((p, idx) => `${idx + 1}. ${p.name}`);
+  const timeoutSec = getEffectiveUndercoverRules(session).phaseTimeoutSec;
   return [
     `🗳️ *RONDE ${session.round} — FASE VOTING*`,
     '',
@@ -96,7 +104,7 @@ export function formatUndercoverVotingPrompt(
     '*Pilih siapa yang paling mencurigakan:*',
     ...voteLines,
     '',
-    `Ketik \`${prefix}vote <nomor>\` (contoh: \`${prefix}vote 1\`, waktu 45 detik).`,
+    `Ketik \`${prefix}vote <nomor>\` (contoh: \`${prefix}vote 1\`, waktu ${timeoutSec} detik).`,
   ].join('\n');
 }
 
@@ -122,9 +130,10 @@ export function formatMrWhiteLastChance(
   mrWhite: UndercoverPlayer,
   prefix: string,
 ): string {
+  const targetMention = formatMention(mrWhite.jid, mrWhite.name, mrWhite.isBot);
   return [
     `💥 *${mrWhite.name}* tereliminasi — dan ternyata dia adalah *👻 MR. WHITE*!`,
-    `⚡ Kesempatan terakhir! *${mrWhite.name}*, ketik \`${prefix}tebak <kata civilian>\` dalam 30 detik untuk mencuri kemenangan!`,
+    `⚡ Kesempatan terakhir! ${targetMention}, ketik \`${prefix}tebak <kata civilian>\` dalam 30 detik untuk mencuri kemenangan!`,
   ].join('\n');
 }
 

@@ -1,3 +1,4 @@
+import { GameRulesCache } from '../../core/rulesCache.js';
 import type { BotIncomingContext, BotServices } from '../../core/botServices.js';
 import type { GameModule } from '../../core/gameModule.js';
 import { SessionStore, SessionStoreError } from '../../core/sessionStore.js';
@@ -46,8 +47,6 @@ export interface TwentyQuestionsControllerOptions {
   rng?: () => number;
 }
 
-const DEFAULT_IDLE_TIMEOUT_MS = 3 * 60 * 1000;
-
 /**
  * Isolated GameModule controller for Tebak Kata / 20 Pertanyaan (AI Game Master).
  */
@@ -58,7 +57,7 @@ export class TwentyQuestionsController implements GameModule {
 
   private readonly services: BotServices;
   private readonly store = new SessionStore<TwentyQuestionsSession>();
-  private readonly savedRules = new Map<string, TwentyQuestionsRules>();
+  private readonly rulesCache: GameRulesCache<TwentyQuestionsRules>;
   private readonly idleTimeoutMsOverride?: number;
   private readonly rng: () => number;
 
@@ -69,25 +68,20 @@ export class TwentyQuestionsController implements GameModule {
     this.services = services;
     this.idleTimeoutMsOverride = options.idleTimeoutMs;
     this.rng = options.rng ?? Math.random;
+    this.rulesCache = new GameRulesCache(
+      this.id,
+      DEFAULT_TWENTY_QUESTIONS_RULES,
+      (base, patch) => getEffectiveTwentyQuestionsRules({ rules: { ...base, ...patch } }),
+      () => this.services.stats,
+    );
   }
 
   private getSavedRules(chatJid: string): TwentyQuestionsRules {
-    const cached = this.savedRules.get(chatJid);
-    if (cached) return cached;
-    const fromDb = this.services.stats?.getGameRules<TwentyQuestionsRules>(
-      chatJid,
-      this.id,
-    );
-    const effective = getEffectiveTwentyQuestionsRules(fromDb);
-    if (fromDb) {
-      this.savedRules.set(chatJid, effective);
-    }
-    return effective;
+    return this.rulesCache.get(chatJid);
   }
 
   private saveRules(chatJid: string, rules: TwentyQuestionsRules): void {
-    this.savedRules.set(chatJid, rules);
-    this.services.stats?.saveGameRules(chatJid, this.id, rules);
+    this.rulesCache.save(chatJid, rules);
   }
 
   hasActiveSession(chatJid: string): boolean {
@@ -114,22 +108,33 @@ export class TwentyQuestionsController implements GameModule {
   }
 
   clearAll(): void {
+    this.rulesCache.clear();
     this.store.clearAll();
   }
 
   private resetIdleTimer(chatJid: string): void {
     const session = this.store.get(chatJid);
+    if (!session) return;
+    const expectedStartedAt = session.startedAt;
     const idleMs =
       this.idleTimeoutMsOverride ??
       getEffectiveTwentyQuestionsRules(session).idleTimeoutMin * 60 * 1000;
     this.store.setTimer(chatJid, 'idle', idleMs, async () => {
-      const existing = this.store.get(chatJid);
-      if (!existing) return;
-      this.store.delete(chatJid);
-      await this.services.enqueueText(
-        chatJid,
-        formatTwentyQuestionsReveal(existing.target.word, 'timeout'),
-      );
+      try {
+        const removed = await this.store.deleteWithLock(
+          chatJid,
+          (s) => s.startedAt === expectedStartedAt,
+        );
+        if (!removed) return;
+        await this.services.enqueueText(
+          chatJid,
+          formatTwentyQuestionsReveal(removed.target.word, 'timeout'),
+        );
+      } catch (err) {
+        if (!(err instanceof SessionStoreError)) {
+          this.services.onError?.('twentyQuestions.idle', err);
+        }
+      }
     });
   }
 
@@ -161,7 +166,8 @@ export class TwentyQuestionsController implements GameModule {
   private async judgeQuestion(
     target: SecretTarget,
     question: string,
-  ): Promise<{ verdict: YesNoVerdict; note?: string }> {
+    source: 'ai' | 'local',
+  ): Promise<{ verdict: YesNoVerdict; note?: string } | null> {
     if (this.services.aiClient?.generate) {
       try {
         const raw = await this.services.aiClient.generate({
@@ -177,6 +183,9 @@ export class TwentyQuestionsController implements GameModule {
       } catch (err) {
         this.services.onError?.('twentyQuestions.judge', err);
       }
+    }
+    if (source === 'ai' && (!target.traits || target.traits.length === 0)) {
+      return null;
     }
     return evaluateYesNoLocally(question, target);
   }
@@ -197,26 +206,57 @@ export class TwentyQuestionsController implements GameModule {
         return true;
       }
 
-      const { target, source } = await this.pickSecret(cmd.category);
-      if (this.store.has(chatJid)) return true;
-
       const rules = this.getSavedRules(chatJid);
-      const session = createTwentyQuestionsSession(
+      const placeholder = createTwentyQuestionsSession(
         chatJid,
         ctx.senderJid,
         ctx.senderName,
-        target,
-        source,
+        pickFallbackSecret(cmd.category, this.rng),
+        'local',
         this.services.nowFn(),
         rules,
       );
-      this.store.set(chatJid, session);
-      this.resetIdleTimer(chatJid);
+      placeholder.status = 'PREPARING';
+      this.store.set(chatJid, placeholder);
+      const startEpoch = this.store.getEpoch(chatJid);
 
-      await this.services.enqueueText(
-        chatJid,
-        formatTwentyQuestionsStart(session, prefix),
-      );
+      try {
+        const { target, source } = await this.pickSecret(cmd.category);
+        const session = await this.store.withLock(chatJid, (current) => {
+          if (
+            this.store.getEpoch(chatJid) !== startEpoch ||
+            current.status !== 'PREPARING'
+          ) {
+            return null;
+          }
+          const ready = createTwentyQuestionsSession(
+            chatJid,
+            ctx.senderJid,
+            ctx.senderName,
+            target,
+            source,
+            this.services.nowFn(),
+            rules,
+          );
+          this.store.set(chatJid, ready);
+          return ready;
+        });
+
+        if (!session) return true;
+        this.resetIdleTimer(chatJid);
+
+        await this.services.enqueueText(
+          chatJid,
+          formatTwentyQuestionsStart(session, prefix),
+        );
+      } catch (err) {
+        if (this.store.getEpoch(chatJid) === startEpoch) {
+          await this.store.deleteWithLock(chatJid).catch(() => {});
+        }
+        if (!(err instanceof SessionStoreError)) {
+          this.services.onError?.('twentyQuestions.start', err);
+        }
+      }
       return true;
     }
 
@@ -229,34 +269,51 @@ export class TwentyQuestionsController implements GameModule {
     }
 
     if (cmd.type === 'give_up') {
-      const existing = this.store.get(chatJid);
-      if (!existing) return true;
-      if (
-        ctx.isGroup &&
-        ctx.senderJid !== existing.hostJid &&
-        !ctx.isGroupAdmin
-      ) {
+      try {
+        const existing = this.store.get(chatJid);
+        if (!existing) return true;
+        if (
+          ctx.isGroup &&
+          ctx.senderJid !== existing.hostJid &&
+          !ctx.isGroupAdmin
+        ) {
+          await this.services.enqueueText(
+            chatJid,
+            '⚠️ Hanya pemulai sesi atau admin grup yang bisa mengakhiri Tebak Kata.',
+          );
+          return true;
+        }
+        const revealedWord = await this.store.withLock(chatJid, (session) => {
+          this.store.delete(chatJid);
+          return session.target.word;
+        });
         await this.services.enqueueText(
           chatJid,
-          '⚠️ Hanya pemulai sesi atau admin grup yang bisa mengakhiri Tebak Kata.',
+          formatTwentyQuestionsReveal(revealedWord, 'give_up'),
         );
-        return true;
+      } catch (err) {
+        if (!(err instanceof SessionStoreError)) {
+          this.services.onError?.('twentyQuestions.giveUp', err);
+        }
       }
-      this.store.delete(chatJid);
-      await this.services.enqueueText(
-        chatJid,
-        formatTwentyQuestionsReveal(existing.target.word, 'give_up'),
-      );
       return true;
     }
 
     if (cmd.type === 'hint') {
       try {
         const res = await this.store.withLock(chatJid, (session) => {
+          if (session.status !== 'PLAYING') return null;
           const revealed = revealNextHint(session, this.services.nowFn());
           this.store.set(chatJid, revealed.session);
           return revealed;
         });
+        if (!res) {
+          await this.services.enqueueText(
+            chatJid,
+            '⏳ Sesi Tebak Kata sedang disiapkan, tunggu sebentar...',
+          );
+          return true;
+        }
         this.resetIdleTimer(chatJid);
         const maxHints = res.session.maxHints ?? MAX_HINTS;
         if (!res.hint) {
@@ -282,8 +339,33 @@ export class TwentyQuestionsController implements GameModule {
 
     if (cmd.type === 'ask') {
       try {
-        const outcome = await this.store.withLock(chatJid, async (session) => {
-          const judged = await this.judgeQuestion(session.target, cmd.question);
+        const snapshot = this.store.get(chatJid);
+        if (!snapshot) return true;
+        if (snapshot.status !== 'PLAYING') {
+          await this.services.enqueueText(
+            chatJid,
+            '⏳ Sesi Tebak Kata sedang disiapkan, tunggu sebentar...',
+          );
+          return true;
+        }
+        const expectedStartedAt = snapshot.startedAt;
+        const judged = await this.judgeQuestion(
+          snapshot.target,
+          cmd.question,
+          snapshot.source,
+        );
+        if (!judged) {
+          await this.services.enqueueText(
+            chatJid,
+            '⚠️ Maaf, AI sedang sibuk menilai pertanyaanmu. Coba kirim ulang sebentar lagi (kuota pertanyaan tidak berkurang).',
+          );
+          return true;
+        }
+
+        const outcome = await this.store.withLock(chatJid, (session) => {
+          if (session.startedAt !== expectedStartedAt) {
+            return null;
+          }
           const recorded = recordQuestion(
             session,
             ctx.senderJid,
@@ -305,6 +387,8 @@ export class TwentyQuestionsController implements GameModule {
           };
         });
 
+        if (!outcome) return true;
+
         const lastLog =
           outcome.recorded.session.questionsAsked[
             outcome.recorded.session.questionsAsked.length - 1
@@ -323,7 +407,11 @@ export class TwentyQuestionsController implements GameModule {
         if (outcome.recorded.exhausted) {
           await this.services.enqueueText(
             chatJid,
-            formatTwentyQuestionsReveal(outcome.word, 'exhausted'),
+            formatTwentyQuestionsReveal(
+              outcome.word,
+              'exhausted',
+              outcome.recorded.session.maxQuestions,
+            ),
           );
         } else {
           this.resetIdleTimer(chatJid);
@@ -339,6 +427,7 @@ export class TwentyQuestionsController implements GameModule {
     if (cmd.type === 'guess') {
       try {
         const outcome = await this.store.withLock(chatJid, (session) => {
+          if (session.status !== 'PLAYING') return null;
           const checked = checkSecretGuess(
             session,
             ctx.senderJid,
@@ -353,9 +442,16 @@ export class TwentyQuestionsController implements GameModule {
           }
           return checked;
         });
+        if (!outcome) {
+          await this.services.enqueueText(
+            chatJid,
+            '⏳ Sesi Tebak Kata sedang disiapkan, tunggu sebentar...',
+          );
+          return true;
+        }
 
         if (outcome.correct) {
-          if (this.services.stats) {
+          if (this.services.stats && chatJid.endsWith('@g.us')) {
             try {
               const participants = Object.entries(
                 outcome.session.participants,
@@ -425,7 +521,15 @@ export class TwentyQuestionsController implements GameModule {
     if (session) {
       await this.services.enqueueText(
         chatJid,
-        '⚠️ Aturan Tebak Kata tidak bisa diubah saat sesi sedang berlangsung. Ubah setelah sesi selesai dengan `.rule tebakkata <opsi> <nilai>`.',
+        `⚠️ Aturan Tebak Kata tidak bisa diubah saat sesi sedang berlangsung. Ubah setelah sesi selesai dengan \`${prefix}rule tebakkata <opsi> <nilai>\`.`,
+      );
+      return true;
+    }
+
+    if (ctx.isGroup && !ctx.isGroupAdmin) {
+      await this.services.enqueueText(
+        chatJid,
+        '🚫 Hanya Admin Grup yang dapat mengubah aturan default Tebak Kata di grup ini.',
       );
       return true;
     }

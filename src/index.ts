@@ -1,21 +1,28 @@
 import 'dotenv/config';
-import { startWhatsAppBot } from './adapter/whatsapp.js';
+import { startWhatsAppBot, type RunningWhatsAppBot } from './adapter/whatsapp.js';
 import { loadCardAssets } from './store/assetCache.js';
 import { roomStore } from './store/roomStore.js';
 import { StatsRepository } from './store/statsRepository.js';
 
 const statsRepository = new StatsRepository();
+let runningBot: RunningWhatsAppBot | null = null;
 
 async function main(): Promise<void> {
   const loadedCount = await loadCardAssets();
   console.log(`Loaded ${loadedCount} UNO WebP card stickers into memory.`);
 
-  await startWhatsAppBot('auth_info', 0, statsRepository);
+  runningBot = await startWhatsAppBot('auth_info', 0, statsRepository);
+}
+
+function cleanupResources(): void {
+  runningBot?.shutdown();
+  runningBot = null;
+  roomStore.clearAllRooms();
+  statsRepository.close();
 }
 
 function shutdown(): void {
-  roomStore.clearAllRooms();
-  statsRepository.close();
+  cleanupResources();
   process.exit(0);
 }
 
@@ -30,8 +37,7 @@ process.on('unhandledRejection', (err) => {
 
   if (isFatalNoiseError) {
     console.error('Fatal Baileys Noise frame error — exiting so PM2 restarts cleanly:', err);
-    roomStore.clearAllRooms();
-    statsRepository.close();
+    cleanupResources();
     process.exit(1);
   }
 
@@ -40,6 +46,6 @@ process.on('unhandledRejection', (err) => {
 
 main().catch((err) => {
   console.error('Fatal error starting WA-UNO Bot:', err);
-  statsRepository.close();
+  cleanupResources();
   process.exit(1);
 });
